@@ -6,7 +6,7 @@
 <title>{{APP_NAME}}</title>
 <script>try{var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}</script>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <button id="theme" title="Switch light/dark mode" aria-label="Switch light/dark mode"></button>
@@ -74,18 +74,20 @@
     <p class="hint">Share this code with your friends.</p>
     <ul id="playerlist"></ul>
     <div id="deckrow" class="panel">
-      <label for="deck">Deck size</label>
-      <select id="deck"></select>
-      <p id="decktext" class="hint"></p>
       <label for="stack" id="stacklabel">Cards per player</label>
       <select id="stack"></select>
       <p id="stacktext" class="hint"></p>
-      <label for="penalty" id="penaltylabel">Penalty for a wrong symbol</label>
-      <select id="penalty"></select>
-      <p id="penaltytext" class="hint"></p>
+      <label for="deck">Deck size</label>
+      <select id="deck"></select>
+      <p id="decktext" class="hint"></p>
+      <details id="advanced"><summary>Advanced settings</summary>
       <label for="ranks" id="rankslabel">Game ends when</label>
       <select id="ranks"></select>
       <p id="rankstext" class="hint"></p>
+      <label for="penalty" id="penaltylabel">Penalty for a wrong symbol</label>
+      <select id="penalty"></select>
+      <p id="penaltytext" class="hint"></p>
+      </details>
     </div>
     <div class="row">
       <button id="btn-ready">Ready</button>
@@ -232,9 +234,9 @@
 
   <div id="count" hidden><div id="countnum"></div><button id="btn-cancel-count" class="secondary" hidden>Cancel</button></div>
 </div>
-<script src="cutout.js?v=3"></script>
-<script src="segment.js?v=3"></script>
-<script src="editor.js?v=3"></script>
-<script src="app.js?v=3"></script>
+<script src="cutout.js?v=4"></script>
+<script src="segment.js?v=4"></script>
+<script src="editor.js?v=4"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
