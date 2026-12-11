@@ -312,6 +312,13 @@ function showLobby() {
   const psel = $('penalty');
   if (!psel.options.length) psel.replaceChildren(...[1, 2, 3, 4, 5].map((s) => { const o = document.createElement('option'); o.value = s * 1000; o.textContent = `${s} second${s === 1 ? '' : 's'}`; return o; }));
   psel.value = m.penaltyMs; psel.hidden = !isCreator; $('penaltylabel').hidden = !isCreator;
+  // how many players have to finish: the creator chooses, everybody sees
+  const rsel = $('ranks');
+  const maxRanks = Math.max(1, m.players.length - 1);
+  const rOpts = [...new Set([0].concat(Array.from({ length: maxRanks }, (_, i) => i + 1), [m.ranks]))].sort((a, b) => a - b);
+  rsel.replaceChildren(...rOpts.map((v) => { const o = document.createElement('option'); o.value = v; o.textContent = ranksLabel(v); return o; }));
+  rsel.value = m.ranks; rsel.hidden = !isCreator; $('rankslabel').hidden = !isCreator;
+  $('rankstext').textContent = isCreator ? 'The game goes on until this many players have played all their cards.' : `Game ends when: ${ranksLabel(m.ranks)}`;
   $('penaltytext').textContent = isCreator ? 'How long a player is locked out after clicking a wrong symbol.' : `Penalty for a wrong symbol: ${m.penaltyMs / 1000} s`;
   const mine = m.players.find((p) => p.id === me);
   const btn = $('btn-ready');
@@ -353,6 +360,7 @@ $('btn-ready').onclick = () => {
 $('btn-leave').onclick = backToStart;
 $('btn-startnow').onclick = () => send({ t: 'startnow' });
 $('btn-lock').onclick = () => send({ t: 'lock', v: !(lobby && lobby.locked) });
+$('ranks').onchange = (e) => send({ t: 'setranks', n: +e.target.value });
 $('penalty').onchange = (e) => send({ t: 'setpenalty', ms: +e.target.value });
 
 function onCount(m) {
@@ -594,12 +602,13 @@ async function onStart(m) {
   layouts.clear();
   G = {
     active: true, colors: {}, last: null, serverLast: null, serverSym: null, creator: m.creator, urls, stack: m.stack, total: m.total,
-    penaltyMs: m.penaltyMs || 3000, confirmed: 0, pending: [], center: m.center, serverCenter: m.center, penaltyUntil: 0, lockKind: null, pendingSince: null, recent: [], left: {}, names: {}
+    penaltyMs: m.penaltyMs || 3000, confirmed: 0, pending: [], center: m.center, serverCenter: m.center, penaltyUntil: 0, lockKind: null, pendingSince: null, recent: [], left: {}, places: {}, names: {}
   };
   m.players.forEach((p, i) => { G.names[p.id] = p.name; G.colors[p.id] = COLORS[i % COLORS.length]; });
   if (m.resume) {                                  // coming back into a running game: carry on where the server says we are
     G.confirmed = m.resume.played; G.center = G.serverCenter = m.center;
     for (const [id, n] of m.resume.left) G.left[id] = n;
+    for (const [id, n] of m.resume.places || []) G.places[id] = n;
     if (m.resume.penaltyMs > 0) G.penaltyUntil = performance.now() + m.resume.penaltyMs;
   }
   me = m.you;
@@ -654,7 +663,11 @@ function renderAll() {
 }
 function renderMine() {
   const c = G.stack[myIndex()];
-  if (c) drawCard($('mine'), c, true); else $('mine').replaceChildren();
+  if (c) { drawCard($('mine'), c, true); return; }
+  const done = document.createElement('div');
+  done.className = 'finished';
+  done.textContent = G.places[me] ? `You finished ${ordinal(G.places[me])}! Waiting for the others…` : '';
+  $('mine').replaceChildren(done);
 }
 function renderHud() {
   const hud = $('hud');
@@ -665,7 +678,7 @@ function renderHud() {
     const mineLeft = id === me ? G.stack.length - myIndex() : left;
     s.dataset.id = id;
     s.style.setProperty('--c', G.colors[id]);
-    s.textContent = `${G.names[id]}${id === me ? ' (you)' : ''}: ${mineLeft}`;
+    s.textContent = `${G.names[id]}${id === me ? ' (you)' : ''}: ${G.places[id] ? '✓ ' + ordinal(G.places[id]) : mineLeft}`;
     if (id === me) s.className = 'me';
     hud.appendChild(s);
   }
@@ -718,6 +731,7 @@ function onPlay(m) {
   G.recent.push({ prev: G.serverCenter, at: now, by: m.by });      // what the centre card was before this play
   G.serverCenter = m.card; G.serverLast = m.by; G.serverSym = m.s;
   for (const [id, n] of m.left) G.left[id] = n;
+  if (m.place) { G.places[m.by] = m.place; if (m.by === me) renderMine(); }
   if (m.by === me) {
     G.confirmed++;
     G.pending.shift();
@@ -789,6 +803,7 @@ const fmtT = (ms) => {
   const s = ms / 1000, m = Math.floor(s / 60);
   return m ? `${m}:${(s - m * 60).toFixed(1).padStart(4, '0')} min` : `${s.toFixed(1)} s`;
 };
+function ranksLabel(v) { return v === 0 ? 'Only one player is left (default)' : v === 1 ? 'The first player finishes' : `The top ${v} players have finished`; }
 function ordinal(n) {
   const v = n % 100;
   return n + (['th', 'st', 'nd', 'rd'][(v - 20) % 10] || ['th', 'st', 'nd', 'rd'][v] || 'th');
@@ -806,6 +821,7 @@ function onEnd(m) {
   const mine = m.ranking.find((r) => r.id === me);
   $('yourresult').textContent = !mine ? '' : won
     ? `${mine.misses ? mine.misses + (mine.misses > 1 ? ' misses' : ' miss') : 'No misses'}, on average ${fmtS(mine.avgMs)} per card.`
+    : mine.done ? `You finished ${ordinal(place)}.`
     : `You finished ${ordinal(place)} with ${mine.left} card${mine.left === 1 ? '' : 's'} left.`;
 
   const table = $('ranking');

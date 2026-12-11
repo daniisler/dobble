@@ -483,3 +483,60 @@ test('cross-origin isolation headers (for the multi-threaded editor model) and f
     assert.equal((await fetch(base + '/models/HRusby/mobilesam-onnx/config.json')).headers.get('content-type'), 'application/json');
   }
 });
+
+test('the game goes on until one player is left, or until the top N have finished (host setting)', async () => {
+  if (!server.listening) await new Promise((r) => server.listen(0, r));
+  const port = server.address().port;
+  const [a, b, c] = [await client(port), await client(port), await client(port)];
+  a.sendj({ t: 'create' });
+  const code = (await a.next('lobby')).code;
+  for (const [x, name] of [[b, 'bob'], [c, 'cy']]) { x.sendj({ t: 'join', code, name }); await x.next('joined'); }
+  a.sendj({ t: 'setstack', n: 2 });
+  await a.next('lobby', (m) => m.stack === 2);
+
+  // only the creator may change it; invalid values are ignored
+  b.sendj({ t: 'setranks', n: 1 });
+  a.sendj({ t: 'setranks', n: -1 });
+  a.sendj({ t: 'setranks', n: 1.5 });
+  a.sendj({ t: 'setranks', n: 2 });
+  assert.equal((await a.next('lobby', (m) => m.ranks === 2)).ranks, 2);
+  a.sendj({ t: 'setranks', n: 0 });
+  await a.next('lobby', (m) => m.ranks === 0);
+
+  const startAll = async () => {
+    for (const x of [a, b, c]) x.sendj({ t: 'ready', v: true });
+    return Promise.all([a, b, c].map((x) => x.next('start')));
+  };
+  // plays a whole stack, one card at a time; every card matches the previous one (the previous centre card)
+  const finish = async (x, s, center) => {
+    let cur = center, last;
+    for (let i = 0; i < s.stack.length; i++) {
+      x.sendj({ t: 'play', i, s: s.stack[i].find((v) => cur.includes(v)) });
+      last = await x.next('play', (m) => m.by === s.you);
+      cur = s.stack[i];
+    }
+    return { last, center: cur };
+  };
+
+  let [sa, sb, sc] = await startAll();
+  let r = await finish(a, sa, sa.center);
+  assert.equal(r.last.place, 1);
+  // Ann is done, but the game goes on: two players are still playing
+  assert.equal(rooms.get(code).state, 'playing');
+  const sbc = await finish(b, sb, r.center);
+  assert.equal(sbc.last.place, 2);
+  const ends = await Promise.all([a, b, c].map((x) => x.next('end')));
+  assert.equal(ends[0].winner, sa.you);
+  assert.deepEqual(ends[0].ranking.map((x) => x.id), [sa.you, sb.you, sc.you]);
+  assert.deepEqual(ends[0].ranking.map((x) => x.done), [true, true, false]);
+
+  // top 1: the first player to finish ends the game, as before
+  a.sendj({ t: 'setranks', n: 1 });
+  await a.next('lobby', (m) => m.ranks === 1);
+  [sa, sb, sc] = await startAll();
+  r = await finish(c, sc, sc.center);
+  const end = await a.next('end');
+  assert.equal(end.winner, sc.you);
+  assert.equal(end.ranking[0].id, sc.you);
+  for (const x of [a, b, c]) x.close();
+});

@@ -115,7 +115,7 @@ Serve the site over HTTPS: the admin page uses HTTP Basic authentication, which 
 2. Everybody clicks **Ready**. When all players are ready a 3 second countdown starts.
 3. Every player has a stack of cards. In the middle lies one card that everybody can see. Click the symbol on **your
    card** that also appears on the **centre card**: your card now becomes the new centre card.
-4. The first player who has played all their cards wins.
+4. A player who has played all their cards is out with a place (1st, 2nd, ...). By default the game goes on until only one player is left; the room creator can instead end it when the top N players (down to just the first) have finished. The first to finish wins the game.
 
 What you see while playing:
 
@@ -149,7 +149,9 @@ The room creator (marked with a star in the lobby) chooses:
 
 - **Penalty for a wrong symbol.** 1 to 5 seconds (default 3). It is enforced by the server, with the chosen length.
 
-Changing the deck size, the images, the cards per player or the penalty makes everybody click **Ready** again.
+- **Game ends when.** Only one player is left (default), or the first / top N players have finished. If players leave, the game ends as soon as the rule is met by those who remain.
+
+Changing the deck size, the images, the cards per player, the penalty or this rule makes everybody click **Ready** again.
 
 The creator also has these controls in the lobby:
 
@@ -385,7 +387,7 @@ Dockerfile, docker-compose.yml, .env.example
 | `GET /u/<id>.webp`                               | Uploaded images (random, unguessable ids).                       |
 
 **WebSocket messages** (JSON, field `t` is the type). Browser to server: `create`, `join`, `ready`, `leave`, `setdeck`,
-`setstack`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
+`setstack`, `setranks`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
 `play`, `rej` (with `why: "wrong"` or `"late"` for a penalised or too-slow click), `prog`, `end`, `cancelled`, `notice`,
 `error`, `editerr`, `pong`.
 

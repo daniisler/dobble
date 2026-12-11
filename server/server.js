@@ -180,6 +180,7 @@ class Room {
     this.wins = {};        // player id -> number of games won in this room
     this.locked = false;   // creator closed the room for new players
     this.penaltyMs = PENALTY_MS;   // lockout after a wrong symbol (creator's choice, 1-5 s)
+    this.ranks = 0;        // how many players must finish before the game ends; 0 = until only one player is left
   }
   get n() { return this.q * this.q + this.q + 1; }
   // the players of the current game (when the creator started without waiting, the others sit this game out)
@@ -197,7 +198,7 @@ class Room {
   lobbyMsg() {
     return {
       t: 'lobby', code: this.code, state: this.state, creator: this.creator, images: this.images, q: this.q, n: this.n, stack: this.stackSize, maxStack: this.maxStack(),
-      locked: this.locked, penaltyMs: this.penaltyMs,
+      locked: this.locked, penaltyMs: this.penaltyMs, ranks: this.ranks,
       games: this.games, players: this.players.map(p => ({ id: p.id, name: p.name, ready: p.ready, away: p.away, sit: p.sit, wins: this.wins[p.id] || 0 }))
     };
   }
@@ -207,7 +208,7 @@ class Room {
   }
   pushLobby() { this.broadcast(this.lobbyMsg()); }
   add(ws, name) {
-    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit: false, graceTimer: null, name, ready: false, stack: [], played: 0, penaltyUntil: 0, misses: 0, lastPlayAt: 0, bestMs: Infinity };
+    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit: false, graceTimer: null, name, ready: false, stack: [], played: 0, finishedAt: 0, penaltyUntil: 0, misses: 0, lastPlayAt: 0, bestMs: Infinity };
     this.players.push(p);
     ws.player = p; ws.room = this;
     if (this.creator === null) this.creator = p.id;
@@ -249,7 +250,7 @@ class Room {
       send(ws, {
         t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: p.stack.length, penaltyMs: this.penaltyMs,
         players: this.playing.map(q => ({ id: q.id, name: q.name })),
-        resume: { played: p.played, left: this.playing.map(q => [q.id, q.stack.length - q.played]), penaltyMs: Math.max(0, p.penaltyUntil - Date.now()) }
+        resume: { played: p.played, places: this.playing.filter(q => q.finishedAt).sort((x, y) => x.finishedAt - y.finishedAt).map((q, i) => [q.id, i + 1]), left: this.playing.map(q => [q.id, q.stack.length - q.played]), penaltyMs: Math.max(0, p.penaltyUntil - Date.now()) }
       });
     } else this.pushLobby();   // (in a running game the lobby screen must not be pushed over the game)
   }
@@ -263,6 +264,7 @@ class Room {
     if (!this.players.length) { clearTimeout(this.timer); rooms.delete(this.code); return; }
     if (this.state === 'playing') {
       if (!this.playing.length) { this.cancel(); return; }       // everybody who was playing has left
+      if (this.shouldEnd()) { this.end(); return; }              // the leaver was the last one the game was waiting for
       this.broadcastActive(this.progressMsg());
     } else {
       if (this.state === 'countdown') this.cancelCountdown();
@@ -318,7 +320,7 @@ class Room {
     this.center = deck.pop();
     this.startedAt = Date.now();
     this.recent = [];
-    for (const p of this.players) { p.stack = p.sit ? [] : deck.splice(0, per); p.played = 0; p.penaltyUntil = 0; p.misses = 0; p.lastPlayAt = this.startedAt; p.bestMs = Infinity; }
+    for (const p of this.players) { p.stack = p.sit ? [] : deck.splice(0, per); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.lastPlayAt = this.startedAt; p.bestMs = Infinity; }
     this.state = 'playing';
     db.logEvent('game_started');
     // each player is sent their own stack up front so clicks can be shown instantly (client-side prediction)
@@ -347,13 +349,14 @@ class Room {
       this.recent = this.recent.filter((e) => now - e.at <= LATE_WINDOW_MS);
       this.recent.push({ prev: this.center, at: now, by: p.id });
       this.center = card;
-      const won = p.played === p.stack.length;
+      const done = p.played === p.stack.length;
+      if (done) p.finishedAt = now;
       // single broadcast: new centre card + everyone's remaining counts
       this.broadcastActive({
-        t: 'play', by: p.id, i: idx, card, s: sym,
+        t: 'play', by: p.id, i: idx, card, s: sym, place: done ? this.playing.filter(q => q.finishedAt).length : undefined,
         left: this.playing.map(q => [q.id, q.stack.length - q.played])
       });
-      if (won) this.end(p);
+      if (this.shouldEnd()) this.end();
       return;
     }
     // the click did not match the centre card: was it right a moment ago, before somebody else covered it?
@@ -365,16 +368,25 @@ class Room {
     p.misses++;
     send(p.ws, { t: 'rej', i: idx, why: 'wrong', ms: this.penaltyMs });
   }
-  end(winner) {
+  // The game ends when enough players have emptied their stacks: the top `ranks`, or (ranks = 0) all but the last one.
+  // Players who leave mid-game stop counting, so the same check runs after a departure.
+  shouldEnd() {
+    const finished = this.playing.filter(p => p.finishedAt).length;
+    if (!finished) return false;
+    const target = this.ranks ? Math.min(this.ranks, Math.max(1, this.playing.length - 1)) : Math.max(1, this.playing.length - 1);
+    return finished >= target || finished === this.playing.length;
+  }
+  end() {
     this.state = 'lobby';
     this.games++;
+    const winner = this.playing.filter(p => p.finishedAt).sort((a, b) => a.finishedAt - b.finishedAt)[0];
     this.wins[winner.id] = (this.wins[winner.id] || 0) + 1;
-    const total = winner.lastPlayAt - this.startedAt;
+    const total = winner.finishedAt - this.startedAt;
     const ranking = this.playing.map(p => ({
       id: p.id, name: p.name, left: p.stack.length - p.played, played: p.played, misses: p.misses, wins: this.wins[p.id] || 0,
       avgMs: p.played ? Math.round((p.lastPlayAt - this.startedAt) / p.played) : null,
-      bestMs: p.played ? p.bestMs : null, lastPlayAt: p.lastPlayAt,
-    })).sort((a, b) => a.left - b.left || a.lastPlayAt - b.lastPlayAt);
+      bestMs: p.played ? p.bestMs : null, lastPlayAt: p.lastPlayAt, done: !!p.finishedAt, finishedAt: p.finishedAt,
+    })).sort((a, b) => (!!b.finishedAt - !!a.finishedAt) || (a.finishedAt - b.finishedAt) || a.left - b.left || a.lastPlayAt - b.lastPlayAt);
     db.logEvent('game_finished');
     db.logGame({ cards: this.n, players: this.playing.length, stack: this.stackSize, durationMs: total, misses: this.playing.reduce((n, p) => n + p.misses, 0), customImages: Object.keys(this.images).filter((k) => +k < this.n).length });
     this.broadcastActive({ t: 'end', winner: winner.id, totalMs: total, cards: this.n, games: this.games, ranking });
@@ -480,6 +492,12 @@ wss.on('connection', (ws, req) => {
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
         if (!Number.isInteger(m.ms) || m.ms < 1000 || m.ms > 5000 || m.ms % 1000) return;
         room.penaltyMs = m.ms;
+        for (const pl of room.players) pl.ready = false;
+        room.pushLobby(); return;
+      case 'setranks':
+        if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
+        if (!Number.isInteger(m.n) || m.n < 0 || m.n > 100) return;   // 0 = until one player is left
+        room.ranks = m.n;
         for (const pl of room.players) pl.ready = false;
         room.pushLobby(); return;
       case 'startnow':
