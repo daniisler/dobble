@@ -731,7 +731,11 @@ function onPlay(m) {
   G.recent.push({ prev: G.serverCenter, at: now, by: m.by });      // what the centre card was before this play
   G.serverCenter = m.card; G.serverLast = m.by; G.serverSym = m.s;
   for (const [id, n] of m.left) G.left[id] = n;
-  if (m.place) { G.places[m.by] = m.place; if (m.by === me) renderMine(); }
+  if (m.place) {
+    G.places[m.by] = m.place;
+    if (m.by === me) renderMine();
+    else showBanner(`${G.names[m.by] || 'Someone'} finished ${ordinal(m.place)}!`, m.by, 2000);
+  }
   if (m.by === me) {
     G.confirmed++;
     G.pending.shift();
@@ -766,14 +770,15 @@ function onRej(m) {
 }
 // "X was faster!": a short banner at the top. No penalty and no pause, play simply goes on.
 let bannerTimer = 0;
-function showFaster(by) {
+function showFaster(by) { showBanner(`${G.names[by] || 'Someone'} was faster!`, by, 1100); }
+function showBanner(text, by, ms) {
   const el = $('banner');
-  el.textContent = `${G.names[by] || 'Someone'} was faster!`;
+  el.textContent = text;
   el.style.setProperty('--c', G.colors[by] || 'var(--accent)');
   el.hidden = false;
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
   clearTimeout(bannerTimer);
-  bannerTimer = setTimeout(() => { el.hidden = true; }, 1100);
+  bannerTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
 // Wrong symbol: 3 s lockout, with a short "Wrong symbol!" message for the first two seconds.
