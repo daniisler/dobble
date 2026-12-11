@@ -198,6 +198,55 @@ function saveSelection(setId, slot, imageId) {   // imageId null = back to defau
 }
 const clearSelections = (setId) => q.clearSet.run(setId);
 
+// ---- export / import: a zip with manifest.json and images/NNN.webp. scope: a set id, or null for the whole account.
+const { createZip, readZip } = require('./zip');
+const MAX_SLOT = 272;
+function exportZip(userId, setId) {
+  const rows = setId == null ? q.imagesOf.all(userId).reverse() : q.selections.all(setId);   // oldest first
+  const sets = setId == null ? listSets(userId) : [q.setById.get(setId)];
+  const files = [], fileOf = new Map();
+  for (const r of rows) {
+    if (fileOf.has(r.id)) continue;
+    let data; try { data = fs.readFileSync(path.join(UPLOADS, `${r.id}.${r.ext}`)); } catch { continue; }
+    const name = `images/${String(fileOf.size + 1).padStart(3, '0')}.${r.ext}`;
+    fileOf.set(r.id, name); files.push({ name, data });
+  }
+  const manifest = {
+    app: 'matchme', version: 1, images: [...fileOf.values()],
+    sets: sets.map((s) => ({ name: s.name, picks: q.selections.all(s.id).filter((r) => fileOf.has(r.id)).map((r) => ({ slot: r.slot, file: fileOf.get(r.id) })) })),
+  };
+  files.unshift({ name: 'manifest.json', data: Buffer.from(JSON.stringify(manifest, null, 1)) });
+  return { zip: createZip(files), images: fileOf.size, sets: manifest.sets.length };
+}
+async function importZip(userId, buf) {
+  const entries = readZip(buf);
+  let manifest;
+  try { manifest = JSON.parse(entries.get('manifest.json').toString('utf8')); } catch { throw new Error('This is not a MatchMe export (manifest.json missing)'); }
+  if (!manifest || manifest.app !== 'matchme' || !Array.isArray(manifest.images)) throw new Error('This is not a MatchMe export');
+  const newId = new Map();                       // file name in the zip -> id of the new library image
+  let skipped = 0;
+  for (const file of manifest.images) {
+    const data = entries.get(String(file));
+    if (!data || newId.has(file)) { skipped++; continue; }
+    try { newId.set(file, (await addImage(userId, data)).id); } catch { skipped++; }   // each picture is checked and shrunk like an upload
+  }
+  let sets = 0;
+  const have = new Set(listSets(userId).map((s) => s.name.toLowerCase()));
+  for (const s of Array.isArray(manifest.sets) ? manifest.sets : []) {
+    if (q.countSets.get(userId).n >= MAX_SETS) { skipped++; break; }
+    let name; try { name = cleanSetName(s.name); } catch { name = 'Imported'; }
+    let n = name, k = 2;
+    while (have.has(n.toLowerCase())) n = `${name.slice(0, 25)} (${k++})`;
+    have.add(n.toLowerCase());
+    const id = createSet(userId, n); sets++;
+    for (const pk of Array.isArray(s.picks) ? s.picks : []) {
+      const img = newId.get(pk && pk.file);
+      if (img && Number.isInteger(pk.slot) && pk.slot >= 0 && pk.slot <= MAX_SLOT) saveSelection(id, pk.slot, img);
+    }
+  }
+  return { images: newId.size, sets, skipped, allSets: listSets(userId) };
+}
+
 // ---- account deletion: the user, their sessions, saved picks and every uploaded image (rows and files)
 function deleteAccount(userId, password) {
   const u = q.userById.get(userId);
@@ -214,4 +263,4 @@ function deleteAccount(userId, password) {
   return urls;
 }
 
-module.exports = { logEvent, logGame, statsOverview, deleteAccount, loadSelections, saveSelection, clearSelections, listSets, latestSet, setOwnedBy, createSet, renameSet, deleteSet, touchSet, register, login, logout, userForToken, addImage, listImages, imageOwnedBy, deleteImage, UPLOADS, MAX_BYTES };
+module.exports = { exportZip, importZip, logEvent, logGame, statsOverview, deleteAccount, loadSelections, saveSelection, clearSelections, listSets, latestSet, setOwnedBy, createSet, renameSet, deleteSet, touchSet, register, login, logout, userForToken, addImage, listImages, imageOwnedBy, deleteImage, UPLOADS, MAX_BYTES };

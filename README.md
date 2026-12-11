@@ -182,6 +182,8 @@ As room creator with an account, the lobby shows an image editor:
    They appear in *Your library*.
 2. Click an image in the library, then click the slot(s) it should replace. Click a replaced slot with nothing picked to
    restore the default image, or use *Reset this set*.
+
+   **Export / import:** *Export this set* downloads the pictures of the current set and its picks as a zip, *Export all* downloads the whole library with all sets. *Import* adds the contents of such a zip to your account (pictures are checked and shrunk like uploads, sets with a name you already have get a number added).
 3. Each image can be used **only once per deck**. Used images are dimmed in the library with a badge showing their slot.
 4. Your picks are **saved on your account in sets**. Every account has at least one set ("Set 1"); above the slots the room
    creator can switch between sets, create a new empty one (*New*), *Rename* or *Delete* the current one (up to 30 sets; the
@@ -388,6 +390,7 @@ Dockerfile, docker-compose.yml, .env.example
 | `POST /api/register`, `POST /api/login`          | Create an account / log in; return a token.                      |
 | `GET /api/me`, `POST /api/logout`                | Who am I / end the session.                                      |
 | `GET/POST /api/images`, `DELETE /api/images/:id` | The user's image library (POST body = the image file).           |
+| `GET /api/export?set=<id\|all>`, `POST /api/import` | Zip export of a set / everything, and import of such a zip (POST body = the zip).                |
 | `POST /api/delete-account`                       | Delete the account and its images (body: password).              |
 | `GET /admin`                                     | Admin overview (Basic auth).                                     |
 | `GET /u/<id>.webp`                               | Uploaded images (random, unguessable ids).                       |

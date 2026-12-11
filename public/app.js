@@ -458,6 +458,35 @@ async function loadLibrary() {
   try { library = (await api('GET', '/api/images')).images; } catch { library = []; }
   if (lobby) renderEditor();
 }
+// ---- export / import of pictures and sets (zip)
+async function exportZip(scope) {
+  $('editorerr').textContent = '';
+  try {
+    const r = await fetch('/api/export?set=' + scope, { headers: { Authorization: 'Bearer ' + token } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Export failed');
+    const cur = mySets && mySets.sets.find((x) => x.id === mySets.current);
+    const base = scope === 'all' ? 'all-images' : (cur ? cur.name : 'set').replace(/[^\w-]+/g, '_');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await r.blob()); a.download = `${base}.zip`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (er) { $('editorerr').textContent = er.message; }
+}
+$('btn-export-all').onclick = () => exportZip('all');
+$('btn-export-set').onclick = () => { if (mySets) exportZip(mySets.current); };
+$('importfile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const err = $('editorerr'); err.textContent = '';
+  $('importlabel').classList.add('disabled');
+  try {
+    const r = await api('POST', '/api/import', f, true);
+    if (mySets) { mySets.sets = r.allSets; renderSets(); }
+    await loadLibrary();
+    err.textContent = `Imported ${r.images} image${r.images === 1 ? '' : 's'} and ${r.sets} set${r.sets === 1 ? '' : 's'}` + (r.skipped ? `, ${r.skipped} skipped (limit reached or unreadable).` : '.');
+  } catch (er) { err.textContent = er.message; }
+  $('importlabel').classList.remove('disabled');
+};
 $('btn-reset').onclick = () => send({ t: 'resetimages' });
 // Shrinks one picture in the browser (saves bandwidth; the server shrinks again to be safe) and uploads it.
 async function uploadOne(file) {

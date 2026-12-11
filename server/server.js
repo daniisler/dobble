@@ -82,6 +82,19 @@ async function api(req, res, url) {
       if (limited('up:' + user.id, 400, 600e3)) return json(res, 429, { error: TOO_MANY });
     }
     if (url === '/api/images' && req.method === 'POST') return json(res, 200, await db.addImage(user.id, await readBody(req, db.MAX_BYTES)));
+    if (url === '/api/export' && req.method === 'GET') {
+      const sid = new URL(req.url, 'http://x').searchParams.get('set');
+      let setId = null;
+      if (sid && sid !== 'all') { setId = db.setOwnedBy(sid, user.id); if (setId == null) return json(res, 404, { error: 'No such set' }); }
+      const { zip } = db.exportZip(user.id, setId);
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Cache-Control': 'no-store' });
+      return void res.end(zip);
+    }
+    if (url === '/api/import' && req.method === 'POST') {
+      if (limited('imp:' + user.id, 10, 600e3)) return json(res, 429, { error: TOO_MANY });
+      const r = await db.importZip(user.id, await readBody(req, 64 * 1024 * 1024));
+      return json(res, 200, { images: r.images, sets: r.sets, skipped: r.skipped, allSets: r.allSets });
+    }
     const m = url.match(/^\/api\/images\/([0-9a-f]{24})$/);
     if (m && req.method === 'DELETE') {
       const url = db.listImages(user.id).find((i) => i.id === m[1]);
@@ -93,7 +106,7 @@ async function api(req, res, url) {
   } catch (e) {
     if (e.message === 'Too large') {                      // answer first, then drop the rest of the upload
       res.on('finish', () => req.destroy());
-      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ error: 'Image too large (max 8 MB)' }));
+      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ error: 'File too large' }));
       return;
     }
     json(res, 400, { error: e.message });

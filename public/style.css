@@ -141,7 +141,7 @@ body:has(#game.active) #theme { display:none; }
 #upfill.done { background:var(--ok); }
 #upprogress { display:flex; flex-direction:column; gap:4px; }
 #upprogress[hidden] { display:none; }
-#uploadlabel.disabled { opacity:.5; pointer-events:none; }
+#uploadlabel.disabled, #importlabel.disabled { opacity:.5; pointer-events:none; }
 
 /* no blue "selected" look on phones: no tap highlight, no long-press callout/selection, no dragging of pictures */
 * { -webkit-tap-highlight-color: transparent; }

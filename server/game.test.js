@@ -605,3 +605,47 @@ test('somebody who arrives later can join late while the deck has a full stack l
   assert.equal(end.ranking.length, 3);
   a.close(); b.close(); c.close(); d.close();
 });
+
+test('export gives a zip of images and sets, import adds them to another account, bad files are refused', async () => {
+  if (!server.listening) await new Promise((r) => server.listen(0, r));
+  const base = `http://localhost:${server.address().port}`;
+  const dbm = require('./db'), { createZip, readZip } = require('./zip');
+  const reg = async (u) => (await (await fetch(base + '/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: u, password: 'secret1' }) })).json()).token;
+  const auth = (t) => ({ Authorization: 'Bearer ' + t });
+  const ta = await reg('exporter'), tb = await reg('importer');
+  const webp = fs.readFileSync(path.join(__dirname, '..', 'public', 'img', '0.webp'));
+  const up = async (t) => (await (await fetch(base + '/api/images', { method: 'POST', headers: auth(t), body: webp })).json());
+  const i1 = await up(ta), i2 = await up(ta), i3 = await up(ta);          // i3 is in no set
+  // find the user's first set through the ws-free helper and pick two slots
+  const sets = dbm.listSets(dbm.userForToken(ta).id);
+  dbm.saveSelection(sets[0].id, 4, i1.id); dbm.saveSelection(sets[0].id, 9, i2.id);
+
+  const all = readZip(Buffer.from(await (await fetch(base + '/api/export?set=all', { headers: auth(ta) })).arrayBuffer()));
+  const man = JSON.parse(all.get('manifest.json'));
+  assert.equal(man.images.length, 3);
+  assert.deepEqual(man.sets[0].picks.map((p) => p.slot).sort(), [4, 9]);
+  const one = readZip(Buffer.from(await (await fetch(base + '/api/export?set=' + sets[0].id, { headers: auth(ta) })).arrayBuffer()));
+  assert.equal(JSON.parse(one.get('manifest.json')).images.length, 2);          // only the picked ones
+  assert.equal((await fetch(base + '/api/export?set=' + sets[0].id, { headers: auth(tb) })).status, 404);   // not somebody else's set
+
+  const zipBytes = Buffer.from(await (await fetch(base + '/api/export?set=all', { headers: auth(ta) })).arrayBuffer());
+  const r = await (await fetch(base + '/api/import', { method: 'POST', headers: auth(tb), body: zipBytes })).json();
+  assert.equal(r.images, 3); assert.equal(r.sets, 1);
+  const lib = (await (await fetch(base + '/api/images', { headers: auth(tb) })).json()).images;
+  assert.equal(lib.length, 3);
+  assert.equal(new Set(lib.map((i) => i.id)).size, 3);
+  assert.ok(!lib.some((i) => [i1.id, i2.id, i3.id].includes(i.id)));            // new copies, owned by the importer
+  const bs = dbm.listSets(dbm.userForToken(tb).id);
+  assert.equal(bs.length, 2);                                                   // the importer's own "Set 1" plus the imported one
+  const imported = bs.find((s) => s.name !== 'Set 1') || bs[1];
+  assert.deepEqual(Object.keys(dbm.loadSelections(imported.id)).sort(), ['4', '9']);
+
+  // garbage and hostile files
+  const bad = (body) => fetch(base + '/api/import', { method: 'POST', headers: auth(tb), body });
+  assert.equal((await bad(Buffer.from('definitely not a zip'))).status, 400);
+  assert.equal((await bad(createZip([{ name: 'x.txt', data: Buffer.from('hi') }]))).status, 400);   // no manifest
+  const evil = createZip([{ name: 'manifest.json', data: Buffer.from(JSON.stringify({ app: 'matchme', images: ['a'], sets: [{ name: 'E', picks: [{ slot: 99999, file: 'a' }] }] })) }, { name: 'a', data: Buffer.from('not an image') }]);
+  const er = await (await bad(evil)).json();
+  assert.equal(er.images, 0); assert.ok(er.skipped >= 1);
+  assert.equal((await fetch(base + '/api/import', { method: 'POST', body: zipBytes })).status, 401);
+});
