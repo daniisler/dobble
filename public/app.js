@@ -393,7 +393,7 @@ function onCancelled(m) {
 let mySets = null;
 function renderSets() {
   const on = !!(mySets && lobby && lobby.creator === me && username);
-  $('setbar').hidden = !on;
+  $('setbar').hidden = !on; $('sethint').hidden = !on;
   if (!on) return;
   const sel = $('setsel'); sel.innerHTML = '';
   for (const st of mySets.sets) { const o = document.createElement('option'); o.value = st.id; o.textContent = st.name; sel.appendChild(o); }
