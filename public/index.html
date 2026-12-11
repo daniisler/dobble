@@ -6,7 +6,7 @@
 <title>{{APP_NAME}}</title>
 <script>try{var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}</script>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <button id="theme" title="Switch light/dark mode" aria-label="Switch light/dark mode"></button>
@@ -68,6 +68,7 @@
   </section>
 
   <section id="lobby" class="screen">
+    <div id="runningnote" class="alert alert-warning" role="status" hidden>⏳ A game is currently running. You can join the next one.</div>
     <div id="crowdwarn" class="alert alert-warning" role="alert" hidden></div>
     <h2>Room <span id="roomcode"></span></h2>
     <p class="hint">Share this code with your friends.</p>
@@ -231,9 +232,9 @@
 
   <div id="count" hidden><div id="countnum"></div><button id="btn-cancel-count" class="secondary" hidden>Cancel</button></div>
 </div>
-<script src="cutout.js"></script>
-<script src="segment.js"></script>
-<script src="editor.js"></script>
-<script src="app.js"></script>
+<script src="cutout.js?v=3"></script>
+<script src="segment.js?v=3"></script>
+<script src="editor.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

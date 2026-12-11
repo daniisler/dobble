@@ -162,7 +162,13 @@ The creator also has these controls in the lobby:
   can still come back to their seat. Click again to unlock.
 - **Start now** appears when somebody is not ready (or is reconnecting): the game starts at once with the players who are
   ready, plus the creator, and the others **sit this game out** ("sitting out" in the lobby, they cannot play and get no
-  results screen) and take part in the next round. The cards-per-player limit is checked against the players who play.
+  results screen) and take part in the next round, or **join late** (see below). The cards-per-player limit is checked against the players who play.
+- **Join late**: whoever arrives while a game is running (or was left out of it) lands in the lobby with a note, and the
+  Ready button becomes *Join late*. It works as long as the deck still has a full stack of cards nobody was dealt; the
+  newcomer then starts with a fresh stack and the others see them appear. Otherwise the button is greyed out (tooltip
+  explains) and they wait for the next round.
+- When a setting changes (pictures, deck size, cards per player, penalty, end condition) everybody who was ready is
+  un-readied and gets a note saying why. *Ready* is also refused while the deck is too small for the players in the room.
 - **Cancel** stops a countdown or a running game for everybody.
 
 ## Accounts and custom images
@@ -387,8 +393,8 @@ Dockerfile, docker-compose.yml, .env.example
 | `GET /u/<id>.webp`                               | Uploaded images (random, unguessable ids).                       |
 
 **WebSocket messages** (JSON, field `t` is the type). Browser to server: `create`, `join`, `ready`, `leave`, `setdeck`,
-`setstack`, `setranks`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
-`play`, `rej` (with `why: "wrong"` or `"late"` for a penalised or too-slow click), `prog`, `end`, `cancelled`, `notice`,
+`setstack`, `setranks`, `joinlate`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
+`newplayer`, `play`, `rej` (with `why: "wrong"` or `"late"` for a penalised or too-slow click), `prog`, `end`, `cancelled`, `notice`,
 `error`, `editerr`, `pong`.
 
 ## Tests

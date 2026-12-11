@@ -180,6 +180,7 @@ class Room {
     this.wins = {};        // player id -> number of games won in this room
     this.locked = false;   // creator closed the room for new players
     this.penaltyMs = PENALTY_MS;   // lockout after a wrong symbol (creator's choice, 1-5 s)
+    this.spare = [];       // cards of the deck nobody was dealt: a late joiner can take a stack from here
     this.ranks = 0;        // how many players must finish before the game ends; 0 = until only one player is left
   }
   get n() { return this.q * this.q + this.q + 1; }
@@ -189,7 +190,15 @@ class Room {
   dropImage(url) {
     let changed = false;
     for (const [slot, u] of Object.entries(this.images)) if (u === url) { delete this.images[slot]; changed = true; }
-    if (changed && this.state === 'lobby') { for (const pl of this.players) pl.ready = false; this.pushLobby(); }
+    if (changed && this.state === 'lobby') { this.unreadyAll('a picture was removed from the deck'); this.pushLobby(); }
+  }
+  // a setting changed: everybody who was ready is un-readied, and told why (so it does not look like a bug)
+  unreadyAll(what) {
+    for (const pl of this.players) {
+      if (!pl.ready) continue;
+      pl.ready = false;
+      send(pl.ws, { t: 'notice', msg: `You are no longer ready: ${what}. Click Ready again if you are fine with it.` });
+    }
   }
   broadcast(obj) {
     const s = JSON.stringify(obj);
@@ -198,7 +207,7 @@ class Room {
   lobbyMsg() {
     return {
       t: 'lobby', code: this.code, state: this.state, creator: this.creator, images: this.images, q: this.q, n: this.n, stack: this.stackSize, maxStack: this.maxStack(),
-      locked: this.locked, penaltyMs: this.penaltyMs, ranks: this.ranks,
+      canLate: this.canLateJoin(), locked: this.locked, penaltyMs: this.penaltyMs, ranks: this.ranks,
       games: this.games, players: this.players.map(p => ({ id: p.id, name: p.name, ready: p.ready, away: p.away, sit: p.sit, wins: this.wins[p.id] || 0 }))
     };
   }
@@ -208,7 +217,9 @@ class Room {
   }
   pushLobby() { this.broadcast(this.lobbyMsg()); }
   add(ws, name) {
-    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit: false, graceTimer: null, name, ready: false, stack: [], played: 0, finishedAt: 0, penaltyUntil: 0, misses: 0, lastPlayAt: 0, bestMs: Infinity };
+    const sit = this.state !== 'lobby';
+    // somebody joining a countdown or a running game lands in the lobby, and can "join late" if cards are left (see lateJoin)
+    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit, graceTimer: null, name, ready: false, stack: [], played: 0, finishedAt: 0, ci: 0, penaltyUntil: 0, misses: 0, lastPlayAt: 0, bestMs: Infinity };
     this.players.push(p);
     ws.player = p; ws.room = this;
     if (this.creator === null) this.creator = p.id;
@@ -235,7 +246,7 @@ class Room {
   useSet(ws, setId) {
     this.setId = setId; db.touchSet(setId);
     this.images = db.loadSelections(setId);
-    for (const pl of this.players) pl.ready = false;
+    this.unreadyAll('the host switched to another set of pictures');
     this.pushLobby(); this.sendSets(ws);
   }
   // a returning player takes their seat back on a new connection and is brought up to date
@@ -249,8 +260,8 @@ class Room {
     if (this.state === 'playing' && !p.sit) {
       send(ws, {
         t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: p.stack.length, penaltyMs: this.penaltyMs,
-        players: this.playing.map(q => ({ id: q.id, name: q.name })),
-        resume: { played: p.played, places: this.playing.filter(q => q.finishedAt).sort((x, y) => x.finishedAt - y.finishedAt).map((q, i) => [q.id, i + 1]), left: this.playing.map(q => [q.id, q.stack.length - q.played]), penaltyMs: Math.max(0, p.penaltyUntil - Date.now()) }
+        players: this.playerList(),
+        resume: { played: p.played, places: this.placesList(), left: this.playing.map(q => [q.id, q.stack.length - q.played]), penaltyMs: Math.max(0, p.penaltyUntil - Date.now()) }
       });
     } else this.pushLobby();   // (in a running game the lobby screen must not be pushed over the game)
   }
@@ -296,7 +307,7 @@ class Room {
     this.pushLobby();
     let n = COUNTDOWN;
     const tick = () => {
-      if (n > 0) { this.broadcast({ t: 'count', n }); n--; this.timer = setTimeout(tick, 1000); }
+      if (n > 0) { this.broadcastActive({ t: 'count', n }); n--; this.timer = setTimeout(tick, 1000); }
       else this.start();
     };
     tick();
@@ -309,6 +320,7 @@ class Room {
     if (wasPlaying) db.logEvent('game_cancelled');
     clearTimeout(this.timer);
     this.state = 'lobby';
+    this.spare = [];
     for (const p of this.players) { p.ready = false; p.sit = false; }
     this.broadcast({ t: 'count', n: 0 });
     this.broadcast({ t: 'cancelled', playing: wasPlaying });
@@ -322,15 +334,41 @@ class Room {
     this.recent = [];
     for (const p of this.players) { p.stack = p.sit ? [] : deck.splice(0, per); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.lastPlayAt = this.startedAt; p.bestMs = Infinity; }
     this.state = 'playing';
+    this.spare = deck;
+    this.playing.forEach((p, i) => { p.ci = i; });
     db.logEvent('game_started');
     // each player is sent their own stack up front so clicks can be shown instantly (client-side prediction)
     for (const p of this.playing) {
       send(p.ws, {
         t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: per, penaltyMs: this.penaltyMs,
-        players: this.playing.map(q => ({ id: q.id, name: q.name }))
+        players: this.playerList()
       });
     }
     for (const p of this.players) if (p.sit) send(p.ws, this.lobbyMsg());     // players sitting this game out see the lobby with a note
+  }
+  playerList() { return this.playing.map((q) => ({ id: q.id, name: q.name, ci: q.ci })); }
+  placesList() { return this.playing.filter((q) => q.finishedAt).sort((x, y) => x.finishedAt - y.finishedAt).map((q, i) => [q.id, i + 1]); }
+  // a player may join a running game while the deck still holds a full stack nobody was dealt
+  // (during the countdown the cards are not dealt yet: what would be left is the deck minus the middle card and the stacks)
+  spareCount() { return this.state === 'playing' ? this.spare.length : this.state === 'countdown' ? Math.max(0, this.n - 1 - this.playing.length * this.stackSize) : 0; }
+  canLateJoin() { return this.spareCount() >= this.stackSize; }
+  lateJoin(p) {
+    if (this.state === 'countdown') {         // still counting down: take a seat, the stacks are dealt at the start
+      p.sit = false; p.ready = true;
+      this.pushLobby();
+      return;
+    }
+    const now = Date.now();
+    p.sit = false; p.ready = false;
+    p.stack = this.spare.splice(0, this.stackSize); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.lastPlayAt = now; p.bestMs = Infinity;
+    p.ci = Math.max(-1, ...this.playing.map((q) => (q === p ? -1 : q.ci))) + 1;
+    const left = this.playing.map((q) => [q.id, q.stack.length - q.played]);
+    for (const q of this.playing) if (q !== p) send(q.ws, { t: 'newplayer', id: p.id, name: p.name, ci: p.ci, left });
+    send(p.ws, {
+      t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: p.stack.length, penaltyMs: this.penaltyMs,
+      players: this.playerList(), resume: { played: 0, places: this.placesList(), left, penaltyMs: 0 }
+    });
+    this.pushLobby();      // the players sitting this game out see that one more seat is taken
   }
   progressMsg(extra) {
     return Object.assign({ t: 'prog', creator: this.creator, left: this.playing.map(p => [p.id, p.stack.length - p.played]) }, extra);
@@ -378,6 +416,7 @@ class Room {
   }
   end() {
     this.state = 'lobby';
+    this.spare = [];
     this.games++;
     const winner = this.playing.filter(p => p.finishedAt).sort((a, b) => a.finishedAt - b.finishedAt)[0];
     this.wins[winner.id] = (this.wins[winner.id] || 0) + 1;
@@ -427,7 +466,6 @@ wss.on('connection', (ws, req) => {
         else {
           r = rooms.get(String(m.code || '').toUpperCase().trim());
           if (!r) return send(ws, { t: 'error', msg: 'Room not found' });
-          if (r.state !== 'lobby') return send(ws, { t: 'error', msg: 'Game already running' });
           if (r.locked) return send(ws, { t: 'error', msg: 'This room is locked by its creator' });
         }
         db.logEvent(m.t === 'create' ? 'room_created' : 'room_joined');
@@ -435,8 +473,14 @@ wss.on('connection', (ws, req) => {
         r.add(ws, name);
         return r.sendSets(ws);
       }
+      case 'joinlate':           // somebody sitting out a running game takes one of the stacks that were not dealt
+        if (!room || !p.sit || !room.canLateJoin()) return;
+        room.lateJoin(p); return;
       case 'ready':
         if (!room || room.state !== 'lobby') return;
+        if (m.v && room.stackSize > room.maxStack()) {      // the deck cannot be dealt to everybody in the room
+          return send(ws, { t: 'notice', msg: `This deck is too small for ${room.players.length} players with ${room.stackSize} cards each. The host needs to lower the cards per player (max ${room.maxStack()}) or pick a bigger deck.` });
+        }
         p.ready = !!m.v; room.pushLobby(); room.checkStart(); return;
       case 'setimage': {
         // only the lobby creator, only in the lobby, only with images from their own library
@@ -456,14 +500,14 @@ wss.on('connection', (ws, req) => {
           room.images[m.slot] = img.url;
           if (persist) db.saveSelection(room.setId, m.slot, img.id);
         }
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host changed the pictures');
         room.pushLobby(); return;
       }
       case 'resetimages':
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
         room.images = {};
         if (ws.user && room.ownerUserId === ws.user.id) db.clearSelections(room.setId);
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host reset the pictures');
         room.pushLobby(); return;
       case 'useset': case 'newset': case 'renameset': case 'delset': {
         // only the creator who owns the room's images, only in the lobby
@@ -492,13 +536,13 @@ wss.on('connection', (ws, req) => {
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
         if (!Number.isInteger(m.ms) || m.ms < 1000 || m.ms > 5000 || m.ms % 1000) return;
         room.penaltyMs = m.ms;
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host changed the penalty length');
         room.pushLobby(); return;
       case 'setranks':
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
         if (!Number.isInteger(m.n) || m.n < 0 || m.n > 100) return;   // 0 = until one player is left
         room.ranks = m.n;
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host changed when the game ends');
         room.pushLobby(); return;
       case 'startnow':
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
@@ -518,13 +562,13 @@ wss.on('connection', (ws, req) => {
         if (!room || room.state !== 'lobby' || room.creator !== p.id || !ORDERS.includes(m.q)) return;
         room.q = m.q;
         room.stackSize = Math.max(1, Math.min(room.stackSize, room.maxStack()));   // never start in an impossible setting
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host changed the deck size');
         room.pushLobby(); return;
       case 'setstack':
         if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
         if (!Number.isInteger(m.n) || m.n < 1 || m.n > room.n - 1) return;
         room.stackSize = m.n;
-        for (const pl of room.players) pl.ready = false;
+        room.unreadyAll('the host changed the cards per player');
         room.pushLobby(); return;
       case 'cancel':
         if (room && room.creator === p.id) room.cancel();

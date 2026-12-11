@@ -141,6 +141,7 @@ test('deck size, cancel, stats and account deletion', async () => {
   a.sendj({ t: 'ready', v: true });
   await a.next('lobby', (m) => m.players.some((p) => p.ready));
   a.sendj({ t: 'resetimages' });
+  assert.match((await a.next('notice')).msg, /no longer ready: the host reset the pictures/);   // and they are told why
   await a.next('lobby', (m) => m.players.every((p) => !p.ready) && !m.images[12]);
 
   // the creator chooses the cards per player; asking for more than the deck can deal is refused at start
@@ -149,8 +150,8 @@ test('deck size, cancel, stats and account deletion', async () => {
   a.sendj({ t: 'setstack', n: 8 });
   const ls = await a.next('lobby', (m) => m.stack === 8);
   assert.equal(ls.maxStack, 6);                        // (13 - 1) / 2 players
-  a.sendj({ t: 'ready', v: true }); b.sendj({ t: 'ready', v: true });
-  assert.match((await a.next('notice')).msg, /Lower the cards per player/);
+  a.sendj({ t: 'ready', v: true }); b.sendj({ t: 'ready', v: true });             // refused: the deck is too small for the room
+  assert.match((await a.next('notice')).msg, /too small.*lower the cards per player/);
   a.sendj({ t: 'setstack', n: 4 });
   await a.next('lobby', (m) => m.stack === 4 && m.players.every((p) => !p.ready));
 
@@ -458,6 +459,8 @@ test('creator options: hand over the host role, lock the room, penalty length, s
   assert.deepEqual(sb.players.map((p) => p.id).sort(), [ja.you, jb.you].sort());
   const sat = await c.next('lobby', (m) => m.state === 'playing');
   assert.equal(sat.players.find((p) => p.id === jc.you).sit, true);
+  // the sitter gets no countdown (it would stay on screen)
+  assert.equal(await Promise.race([c.next('count', (m) => m.n > 0), new Promise((r) => setTimeout(() => r(null), 100))]), null);
   // the sitter cannot play; the players can finish, and only they get the results
   c.sendj({ t: 'play', i: 0, s: 1 });
   b.sendj({ t: 'play', i: 0, s: common(sb.stack[0], sb.center) });
@@ -539,4 +542,66 @@ test('the game goes on until one player is left, or until the top N have finishe
   assert.equal(end.winner, sc.you);
   assert.equal(end.ranking[0].id, sc.you);
   for (const x of [a, b, c]) x.close();
+});
+
+test('somebody who arrives later can join late while the deck has a full stack left, otherwise they sit it out', async () => {
+  if (!server.listening) await new Promise((r) => server.listen(0, r));
+  const port = server.address().port;
+  const common = (x, y) => x.find((s) => y.includes(s));
+  const a = await client(port), b = await client(port);
+  a.sendj({ t: 'create', name: 'Ann' });
+  const ja = await a.next('joined'); const code = (await a.next('lobby')).code;
+  b.sendj({ t: 'join', code, name: 'Bob' }); const jb = await b.next('joined');
+  a.sendj({ t: 'setdeck', q: 2 });
+  await a.next('lobby', (m) => m.n === 7);
+  a.sendj({ t: 'setstack', n: 2 });                    // 7 cards: 1 in the middle, 2 + 2 dealt, 2 left over: exactly one more stack
+  await a.next('lobby', (m) => m.stack === 2);
+  a.sendj({ t: 'ready', v: true }); b.sendj({ t: 'ready', v: true });
+  const sa = await a.next('start'), sb = await b.next('start');
+
+  const c = await client(port);
+  c.sendj({ t: 'join', code, name: 'Cy' });
+  const jc = await c.next('joined');
+  assert.equal(jc.state, 'playing');
+  // somebody arriving later is not part of the game: they land in the lobby and may "join late"
+  const lc = await c.next('lobby');
+  assert.equal(lc.players.find((p) => p.id === jc.you).sit, true);
+  assert.equal(lc.canLate, true);
+  c.sendj({ t: 'ready', v: true });                              // plain ready does nothing in a running game
+  c.sendj({ t: 'joinlate' });
+  const sc = await c.next('start');
+  assert.equal(sc.stack.length, 2);
+  assert.equal(sc.players.length, 3);
+  assert.deepEqual(sc.resume.left.find((x) => x[0] === jc.you), [jc.you, 2]);
+  const np = await a.next('newplayer');
+  assert.equal(np.id, jc.you); assert.equal(np.name, 'Cy');
+  await b.next('newplayer');
+  // nobody is dealt twice: all the cards in play are different
+  const all = [...sa.stack, ...sb.stack, ...sc.stack, sa.center].map((x) => x.join(','));
+  assert.equal(new Set(all).size, 7);
+
+  // the deck is now empty: the next one sits this game out
+  const d = await client(port);
+  d.sendj({ t: 'join', code, name: 'Di' });
+  assert.equal((await d.next('joined')).state, 'playing');
+  const lob = await d.next('lobby');
+  assert.equal(lob.players.find((p) => p.name === 'Di').sit, true);
+  assert.equal(lob.canLate, false);
+  d.sendj({ t: 'joinlate' });                                    // refused: no full stack left
+  assert.equal(await Promise.race([d.next('start'), new Promise((r) => setTimeout(() => r(null), 150))]), null);
+
+  // with three players the game goes on until two have finished; the late joiner counts
+  let center = sa.center, played = { a: 0, b: 0, c: 0 };
+  const turn = async (ws, st, k, id) => {
+    const card = st.stack[played[k]];
+    ws.sendj({ t: 'play', i: played[k]++, s: common(card, center) });
+    center = card;
+    await a.next('play', (m) => m.by === id && m.i === played[k] - 1);
+  };
+  await turn(c, sc, 'c', jc.you); await turn(c, sc, 'c', jc.you);
+  await turn(a, sa, 'a', ja.you); await turn(a, sa, 'a', ja.you);
+  const end = await c.next('end');
+  assert.deepEqual(end.ranking.slice(0, 2).map((r) => r.id), [jc.you, ja.you]);
+  assert.equal(end.ranking.length, 3);
+  a.close(); b.close(); c.close(); d.close();
 });

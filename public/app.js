@@ -167,6 +167,7 @@ function onMsg(m) {
     case 'editerr': $('editorerr').textContent = m.msg; break;
     case 'notice': setNotice(m.msg); break;
     case 'lobby': onLobby(m); break;
+    case 'newplayer': onNewPlayer(m); break;
     case 'count': onCount(m); break;
     case 'cancelled': onCancelled(m); break;
     case 'start': onStart(m); break;
@@ -250,6 +251,7 @@ function setNotice(msg) {
 }
 function onLobby(m) {
   lobby = m;
+  if (m.state === 'playing') $('count').hidden = true;   // sitting this game out: no countdown
   preloadRoom(m);                          // on every update, whatever screen we are on (e.g. results)
   if (G && G.active) return;               // game running; ignore lobby pushes until results are dismissed
   if (G && G.results) { G.pendingLobby = m; return; }
@@ -322,10 +324,18 @@ function showLobby() {
   $('penaltytext').textContent = isCreator ? 'How long a player is locked out after clicking a wrong symbol.' : `Penalty for a wrong symbol: ${m.penaltyMs / 1000} s`;
   const mine = m.players.find((p) => p.id === me);
   const btn = $('btn-ready');
+  const running = m.state !== 'lobby' && !!(mine && mine.sit);      // a game is starting or running without us
   btn.classList.toggle('on', !!(mine && mine.ready));
-  btn.textContent = mine && mine.ready ? 'Ready ✓' : 'Ready';
+  btn.textContent = running ? (m.canLate ? 'Join late' : 'Game full') : mine && mine.ready ? 'Ready ✓' : 'Ready';
+  $('runningnote').hidden = !running;
+  $('runningnote').textContent = (m.state === 'playing' ? '⏳ A game is currently running. ' : '⏳ A game is starting without you. ') + (m.canLate ? 'You can join late, or wait for the next one.' : 'You can join the next one.');
+  const tooSmall = !running && m.stack > m.maxStack;                      // the deck cannot be dealt to everybody in the room
+  btn.classList.toggle('waiting', tooSmall);   // (a plain "not allowed" look, so its tooltip still shows)
+  btn.title = running ? (m.canLate ? 'Join the running game now with a fresh stack of cards.' : 'There are not enough cards left in the deck to join this game. You can get ready for the next one when it has finished.')
+    : tooSmall ? `This deck is too small for ${m.players.length} players with ${m.stack} cards each. The host has to lower the cards per player (max ${m.maxStack}) or pick a bigger deck.` : '';
   const waiting = m.players.filter((p) => p.id !== me && (!p.ready || p.away)).length;
-  $('lobbystatus').textContent = m.state === 'playing' ? 'A game is running. You sit this one out and join the next round.'
+  $('lobbystatus').textContent = m.state === 'playing' ? ''
+    : tooSmall ? `The deck is too small for ${m.players.length} players with ${m.stack} cards each: ${isCreator ? 'lower the cards per player or pick a bigger deck' : 'the host has to lower the cards per player or pick a bigger deck'}.`
     : m.state === 'countdown' ? 'Starting…' : 'The game starts when everyone is ready.';
   if (!isCreator && m.locked) $('lobbystatus').textContent += ' 🔒 This room is locked.';
   const lock = $('btn-lock');
@@ -339,7 +349,7 @@ function showLobby() {
   $('lobbyerr').textContent = lobbyNotice;
   // make sure the full image set for this room is decoded before the player can ready up
   const need = roomUrls(m).filter((u) => !ready.has(u));
-  btn.disabled = need.length > 0 || m.state === 'playing';
+  btn.disabled = need.length > 0 || (running && !m.canLate);       // ("Game full" when no stack of cards is left)
   sn.disabled = need.length > 0;
   if (need.length) {
     btn.textContent = 'Loading images…'; Promise.all(need.map(preload)).then(async () => {
@@ -353,6 +363,9 @@ function showLobby() {
 $('deck').onchange = (e) => send({ t: 'setdeck', q: +e.target.value });
 $('stack').onchange = (e) => send({ t: 'setstack', n: +e.target.value });
 $('btn-ready').onclick = () => {
+  const me_ = lobby && lobby.players.find((p) => p.id === me);
+  if (lobby && lobby.state !== 'lobby') { if (me_ && me_.sit && lobby.canLate) send({ t: 'joinlate' }); return; }
+  if (lobby && lobby.stack > lobby.maxStack) return;
   const mine = lobby.players.find((p) => p.id === me);
   setNotice('');
   send({ t: 'ready', v: !(mine && mine.ready) });
@@ -604,7 +617,7 @@ async function onStart(m) {
     active: true, colors: {}, last: null, serverLast: null, serverSym: null, creator: m.creator, urls, stack: m.stack, total: m.total,
     penaltyMs: m.penaltyMs || 3000, confirmed: 0, pending: [], center: m.center, serverCenter: m.center, penaltyUntil: 0, lockKind: null, pendingSince: null, recent: [], left: {}, places: {}, names: {}
   };
-  m.players.forEach((p, i) => { G.names[p.id] = p.name; G.colors[p.id] = COLORS[i % COLORS.length]; });
+  m.players.forEach((p, i) => { G.names[p.id] = p.name; G.colors[p.id] = COLORS[(p.ci ?? i) % COLORS.length]; });
   if (m.resume) {                                  // coming back into a running game: carry on where the server says we are
     G.confirmed = m.resume.played; G.center = G.serverCenter = m.center;
     for (const [id, n] of m.resume.left) G.left[id] = n;
@@ -755,6 +768,12 @@ function onProg(m) {                      // somebody left, or the creator chang
   for (const [id, n] of m.left) G.left[id] = n;
   updateCancelBtn();
   if (G.active) renderHud();
+}
+function onNewPlayer(m) {                  // somebody joined the running game with a fresh stack
+  if (!G || !G.active) return;
+  G.names[m.id] = m.name; G.colors[m.id] = COLORS[m.ci % COLORS.length];
+  for (const [id, n] of m.left) G.left[id] = n;
+  renderHud();
 }
 function onRej(m) {
   if (!G || !G.active) return;

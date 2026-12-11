@@ -156,6 +156,9 @@ input, textarea, select { -webkit-user-select:text; user-select:text; }   /* typ
 .alert-warning { color:#664d03; background:#fff3cd; border-color:#ffecb5; }
 :root:not([data-theme="light"]) .alert-warning { color:#ffda6a; background:#332701; border-color:#664d03; }
 
+#runningnote { font-size:1.1rem; text-align:center; border-width:2px; box-shadow:0 2px 10px rgba(0,0,0,.25); }
+#btn-ready.waiting, #btn-ready:disabled { opacity:.5; cursor:not-allowed; }
+
 /* sets of picks */
 #setbar { display:flex; flex-direction:column; gap:6px; }
 #setbar label { font-weight:700; }
