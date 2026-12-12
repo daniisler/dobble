@@ -272,14 +272,14 @@ function showLobby() {
     li.children[1].textContent = (m.games >= 2 ? `🏆 ${p.wins}` + (p.ready ? ' · ' : '') : '') + (p.away ? 'reconnecting…' : p.ready ? 'ready' : '');
     if (p.ready) li.children[1].className = 'ready';
     if (isCreator && p.id !== me && m.state === 'lobby') {     // the creator can hand the room over or remove players
-      if (!p.away) {
+      if (!p.away && !p.bot) {
         const h = document.createElement('button');
         h.className = 'secondary small kick'; h.textContent = 'Make host'; h.title = `${p.name} becomes the room creator`;
         h.onclick = () => { if (confirm(`Make ${p.name} the host of this room? You will lose the creator's controls.`)) send({ t: 'host', id: p.id }); };
         li.children[1].append(' ', h);
       }
       const k = document.createElement('button');
-      k.className = 'secondary small kick'; k.textContent = 'Kick'; k.title = `Remove ${p.name} from the room`;
+      k.className = 'secondary small kick'; k.textContent = p.bot ? 'Remove' : 'Kick'; k.title = `Remove ${p.name} from the room`;
       k.onclick = () => send({ t: 'kick', id: p.id });
       li.children[1].append(' ', k);
     }
@@ -322,6 +322,7 @@ function showLobby() {
   rsel.value = m.ranks; rsel.hidden = !isCreator; $('rankslabel').hidden = !isCreator;
   $('rankstext').textContent = isCreator ? 'The game goes on until this many players have played all their cards.' : `Game ends when: ${ranksLabel(m.ranks)}`;
   $('penaltytext').textContent = isCreator ? 'How long a player is locked out after clicking a wrong symbol.' : `Penalty for a wrong symbol: ${m.penaltyMs / 1000} s`;
+  renderBots(m, isCreator);
   const mine = m.players.find((p) => p.id === me);
   const btn = $('btn-ready');
   const running = m.state !== 'lobby' && !!(mine && mine.sit);      // a game is starting or running without us
@@ -374,6 +375,68 @@ $('btn-leave').onclick = backToStart;
 $('btn-startnow').onclick = () => send({ t: 'startnow' });
 $('btn-lock').onclick = () => send({ t: 'lock', v: !(lobby && lobby.locked) });
 $('ranks').onchange = (e) => send({ t: 'setranks', n: +e.target.value });
+$('btn-addbot').onclick = () => send({ t: 'addbot', ...BOT_PRESETS.medium });
+
+// ---- bots: computer players the room creator adds (the server runs them; see server/bot.js)
+const MAX_BOTS = 8;
+const BOT_PRESETS = { easy: { ms: 6000, jitter: 2000, err: 10 }, medium: { ms: 3500, jitter: 1500, err: 5 }, hard: { ms: 2000, jitter: 750, err: 2 } };
+const BOT_OPTS = {
+  ms: [1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000],
+  jitter: [0, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000],
+  err: [0, 2, 5, 10, 20],
+};
+const fmtSec = (ms) => `${+(ms / 1000).toFixed(2)} s`;
+const botLabel = { ms: (v) => fmtSec(v), jitter: (v) => '± ' + fmtSec(v), err: (v) => `${v}%` };
+const botPreset = (b) => Object.keys(BOT_PRESETS).find((k) => ['ms', 'jitter', 'err'].every((f) => BOT_PRESETS[k][f] === b[f])) || 'custom';
+const botSummary = (b) => `${fmtSec(b.ms)} ± ${fmtSec(b.jitter)} per card, ${b.err}% mistakes`;
+function renderBots(m, isCreator) {
+  const list = m.players.filter((p) => p.bot);
+  $('botslabel').hidden = !isCreator && !list.length;
+  $('btn-addbot').hidden = !isCreator;
+  $('btn-addbot').disabled = list.length >= MAX_BOTS;
+  $('botstext').textContent = isCreator
+    ? 'Computer players. Seconds per card is how long a bot needs on average to find the match; it is faster when the match is the symbol just played or one it used itself a moment ago, and slower on cards with many symbols.'
+    : '';
+  $('botlist').replaceChildren(...list.map((p) => {
+    const div = document.createElement('div');
+    div.className = 'bot';
+    const head = document.createElement('div'); head.className = 'bot-head';
+    const name = document.createElement('span'); name.className = 'bot-name'; name.textContent = p.name;
+    head.append(name);
+    div.append(head);
+    if (!isCreator) {
+      const t = document.createElement('span'); t.className = 'hint'; t.textContent = botSummary(p.bot);
+      head.append(t);
+      return div;
+    }
+    const set = (b) => send({ t: 'setbot', id: p.id, ...b });
+    const pre = document.createElement('select');
+    pre.title = 'Preset';
+    for (const [v, txt] of [['easy', 'Easy'], ['medium', 'Medium'], ['hard', 'Hard'], ['custom', 'Custom']]) {
+      const o = document.createElement('option'); o.value = v; o.textContent = txt; o.disabled = v === 'custom'; pre.append(o);
+    }
+    pre.value = botPreset(p.bot);
+    pre.onchange = () => { if (BOT_PRESETS[pre.value]) set(BOT_PRESETS[pre.value]); };
+    const rm = document.createElement('button');
+    rm.className = 'secondary small'; rm.textContent = 'Remove'; rm.title = `Remove ${p.name} from the room`;
+    rm.onclick = () => send({ t: 'kick', id: p.id });
+    head.append(pre, rm);
+    const opts = document.createElement('div'); opts.className = 'bot-opts';
+    for (const [f, txt] of [['ms', 'Seconds per card'], ['jitter', 'Variation'], ['err', 'Mistakes']]) {
+      const l = document.createElement('label'); l.textContent = txt;
+      const sel = document.createElement('select');
+      for (const v of [...new Set(BOT_OPTS[f].concat([p.bot[f]]))].sort((a, b) => a - b)) {
+        const o = document.createElement('option'); o.value = v; o.textContent = botLabel[f](v); sel.append(o);
+      }
+      sel.value = p.bot[f];
+      sel.onchange = () => set({ ...p.bot, [f]: +sel.value });
+      l.append(sel);
+      opts.append(l);
+    }
+    div.append(opts);
+    return div;
+  }));
+}
 $('penalty').onchange = (e) => send({ t: 'setpenalty', ms: +e.target.value });
 
 function onCount(m) {

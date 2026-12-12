@@ -6,7 +6,7 @@
 <title>{{APP_NAME}}</title>
 <script>try{var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}</script>
 <link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="stylesheet" href="style.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
 </head>
 <body>
 <button id="theme" title="Switch light/dark mode" aria-label="Switch light/dark mode"></button>
@@ -87,6 +87,10 @@
       <label for="penalty" id="penaltylabel">Penalty for a wrong symbol</label>
       <select id="penalty"></select>
       <p id="penaltytext" class="hint"></p>
+      <label id="botslabel">Bots</label>
+      <div id="botlist"></div>
+      <button id="btn-addbot" type="button" class="secondary small">Add a bot</button>
+      <p id="botstext" class="hint"></p>
       </details>
     </div>
     <div class="row">
@@ -241,6 +245,6 @@
 <script src="cutout.js?v=5"></script>
 <script src="segment.js?v=5"></script>
 <script src="editor.js?v=5"></script>
-<script src="app.js?v=5"></script>
+<script src="app.js?v=6"></script>
 </body>
 </html>

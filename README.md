@@ -149,9 +149,24 @@ The room creator (marked with a star in the lobby) chooses:
 
 - **Penalty for a wrong symbol.** 1 to 5 seconds (default 3). It is enforced by the server, with the chosen length.
 
-- **Game ends when.** Only one player is left (default), or the first / top N players have finished. If players leave, the game ends as soon as the rule is met by those who remain.
+- **Game ends when.** Only one player is left (default), or the first / top N players have finished. If players leave, the game ends as soon as the rule is met by those who remain. With bots in the game it also ends once every human player has finished (nobody has to watch the bots race).
 
-Changing the deck size, the images, the cards per player, the penalty or this rule makes everybody click **Ready** again.
+- **Bots.** *Add a bot* puts a computer player ("🤖 Bot 1", …) in the room, up to 8. Bots are always ready, get a stack like everybody
+  else, show up in the results and the win tally, and play by the same rules: the server runs them and checks their clicks like
+  anybody's. *Remove* (in the bot's row or the player list) takes one out. For every bot the creator picks a preset (Easy, Medium,
+  Hard) or sets:
+  - **Seconds per card**: how long the bot needs on average to find the match (1 to 20 s, for a card of 8 symbols; cards with
+    more symbols take a little longer, smaller ones less).
+  - **Variation**: a random ± around that average for every card.
+  - **Mistakes**: the chance (0 to 20%) that a click is a wrong symbol; the bot then gets the normal penalty and a miss.
+
+  Bots are a bit smarter than a timer. A bot starts looking again whenever the centre card changes, and is
+  **much faster when the match is the symbol that was just played** (the one still ringed on the centre card), somewhat
+  faster when the match is a symbol it used itself in its last few plays or when the centre card is the one it just played,
+  and keeps a random part of the time it had already spent on its own card. Its form also wanders a little during a game
+  (good and bad streaks), and it is never faster than 0.35 s. The timing is in `server/bot.js`.
+
+Changing the deck size, the images, the cards per player, the penalty, this rule or the bots makes everybody click **Ready** again.
 
 The creator also has these controls in the lobby:
 
@@ -374,6 +389,7 @@ server/deck.js       deck generator: projective planes over GF(q) for q = 2, 3, 
 server/db.js         SQLite: accounts (scrypt), sessions, image library and processing (sharp), saved picks, statistics
 server/admin.js      the admin page and its Basic-auth check
 server/env.js        loads .env
+server/bot.js        bots: settings, presets and how long a bot takes for a card
 server/*.test.js     tests
 public/              the browser client: index.html, app.js, editor.js + segment.js + cutout.js (picture editor), style.css, 404.html, img/ (default images)
 scripts/fetch-model.js  downloads the editor's model into public/models and public/vendor (runs after npm install)
@@ -396,7 +412,7 @@ Dockerfile, docker-compose.yml, .env.example
 | `GET /u/<id>.webp`                               | Uploaded images (random, unguessable ids).                       |
 
 **WebSocket messages** (JSON, field `t` is the type). Browser to server: `create`, `join`, `ready`, `leave`, `setdeck`,
-`setstack`, `setranks`, `joinlate`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
+`setstack`, `setranks`, `addbot`, `setbot`, `joinlate`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
 `newplayer`, `play`, `rej` (with `why: "wrong"` or `"late"` for a penalised or too-slow click), `prog`, `end`, `cancelled`, `notice`,
 `error`, `editerr`, `pong`.
 
@@ -409,7 +425,7 @@ npm test
 Runs the server tests: all deck sizes are verified as perfect decks (every pair of cards shares exactly one symbol), full
 games over real WebSockets including race conditions, room settings, cancel, results and win tally, accounts, the image
 library rules, account deletion, upload processing and security (downscaling, refused formats, decompression bombs, served
-headers, path tricks, malformed URLs), the background-removal outline on synthetic pictures, rate limiting, the penalty rules with a controlled clock, the admin page and the
+headers, path tricks, malformed URLs), the background-removal outline on synthetic pictures, rate limiting, the penalty rules with a controlled clock, bots (timing, settings, legal plays, penalties, end of the game), the admin page and the
 statistics.
 
 ## Troubleshooting

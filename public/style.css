@@ -152,6 +152,16 @@ body:has(#game.active) #theme { display:none; }
 input, textarea, select { -webkit-user-select:text; user-select:text; }   /* typing must keep working (iOS blocks it otherwise) */
 #advanced { width:100%; }
 #advanced summary { cursor:pointer; color:var(--muted); margin:8px 0; user-select:none; }
+#botslabel { display:block; margin-top:10px; }
+#botlist { display:flex; flex-direction:column; gap:8px; margin:6px 0; }
+.bot { border:1px solid var(--line); border-radius:8px; padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
+.bot-head { display:flex; align-items:center; gap:8px; }
+.bot-head .bot-name { font-weight:700; flex:1; }
+.bot-head select { width:auto; padding:6px 8px; }
+.bot-opts { display:grid; grid-template-columns:repeat(3, 1fr); gap:6px; }
+#botlist .bot-opts label { display:flex; flex-direction:column; gap:2px; font-size:.8rem; color:var(--muted); font-weight:400; }
+.bot-opts select { padding:6px 8px; font-size:.9rem; }
+#btn-addbot { align-self:flex-start; }
 
 /* warning box, same look as Bootstrap's .alert-warning */
 .alert { width:min(560px,100%); padding:12px 16px; border:1px solid; border-radius:8px; font-weight:600; text-align:left; }
