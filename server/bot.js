@@ -12,7 +12,9 @@ const PRESETS = {
 const LIMITS = { ms: [500, 20000], jitter: [0, 5000], err: [0, 30] };
 
 const MIN_MS = 350;        // nobody reacts faster than this
-const REPEAT = 0.35;       // the match is the symbol that was just played (it is still ringed on the centre card)
+const REPEAT = 0.25;       // the match is the symbol that was just played (still ringed on the centre card): this share of ms...
+const REPEAT_MIN = 750;    // ...but at least this long,
+const REPEAT_EXTRA = 1500; // plus a random extra up to this, short extras being much likelier than long ones
 const REMEMBERED = 0.7;    // the match is a symbol the bot matched itself in its last few plays
 const OWN_PLAY = 0.8;      // the bot just played: the centre card is the card it was just looking at
 const HASTY = 0.6;         // a wrong click comes quicker than a right one
@@ -35,9 +37,12 @@ function cleanSettings(m) {
 //   sit: {perCard, repeat, remembered, ownPlay, mistake, form, spent}
 //        spent: ms the bot has already been looking at its own card (a new centre card does not wipe that out completely)
 function botDelay(s, sit, rnd = Math.random) {
+  if (sit.repeat) {
+    const r = rnd();
+    return Math.max(MIN_MS, Math.round(Math.max(REPEAT_MIN, s.ms * REPEAT) + REPEAT_EXTRA * r * r));
+  }
   let t = s.ms + (rnd() * 2 - 1) * s.jitter;
   t *= Math.sqrt((sit.perCard || 8) / 8);              // more symbols per card take longer to scan
-  if (sit.repeat) t *= REPEAT;
   if (sit.remembered) t *= REMEMBERED;
   if (sit.ownPlay) t *= OWN_PLAY;
   if (sit.mistake) t *= HASTY;

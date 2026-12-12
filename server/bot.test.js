@@ -21,7 +21,11 @@ test('bot timing: average ± variation, the smart factors, form and the floor', 
   assert.equal(bots.botDelay(s, { perCard: 8 }, fixed(0)), 3000);
   assert.equal(bots.botDelay(s, { perCard: 8 }, fixed(0.999999)), 5000);
   // the symbol that was just played is found much faster; remembered symbols and a known centre card a bit faster
-  assert.equal(bots.botDelay(s, { perCard: 8, repeat: true }, fixed(0.5)), 1400);
+  // (a quarter of ms, at least 0.75 s, plus a random extra of up to 1.5 s that is mostly small)
+  assert.equal(bots.botDelay(s, { perCard: 8, repeat: true }, fixed(0)), 1000);
+  assert.equal(bots.botDelay(s, { perCard: 8, repeat: true }, fixed(0.5)), 1375);
+  assert.equal(bots.botDelay(s, { perCard: 8, repeat: true }, fixed(0.999999)), 2500);
+  assert.equal(bots.botDelay({ ms: 2000, jitter: 0, err: 0 }, { repeat: true }, fixed(0)), 750);
   assert.equal(bots.botDelay(s, { perCard: 8, remembered: true }, fixed(0.5)), 2800);
   assert.equal(bots.botDelay(s, { perCard: 8, ownPlay: true }, fixed(0.5)), 3200);
   assert.equal(bots.botDelay(s, { perCard: 8, mistake: true }, fixed(0.5)), 2400);
@@ -32,7 +36,7 @@ test('bot timing: average ± variation, the smart factors, form and the floor', 
   assert.equal(bots.botDelay(s, { perCard: 8, form: 1.25 }, fixed(0.5)), 5000);
   assert.equal(bots.botDelay(s, { perCard: 8, spent: 2000 }, fixed(0.5)), 3500);
   // never faster than a human could react
-  assert.equal(bots.botDelay({ ms: 500, jitter: 5000, err: 0 }, { perCard: 3, repeat: true }, fixed(0)), bots.MIN_MS);
+  assert.equal(bots.botDelay({ ms: 500, jitter: 5000, err: 0 }, { perCard: 3 }, fixed(0)), bots.MIN_MS);
   // form wanders, but stays between ×0.8 and ×1.25
   let f = 1;
   for (let i = 0; i < 1000; i++) { f = bots.nextForm(f, fixed(1)); }

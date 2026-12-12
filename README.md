@@ -161,7 +161,7 @@ The room creator (marked with a star in the lobby) chooses:
   - **Mistakes**: the chance (0 to 20%) that a click is a wrong symbol; the bot then gets the normal penalty and a miss.
 
   Bots are a bit smarter than a timer. A bot starts looking again whenever the centre card changes, and is
-  **much faster when the match is the symbol that was just played** (the one still ringed on the centre card), somewhat
+  **much faster when the match is the symbol that was just played** (the one still ringed on the centre card: a quarter of its time per card, at least 0.75 s, plus a random extra of up to 1.5 s that is usually small), somewhat
   faster when the match is a symbol it used itself in its last few plays or when the centre card is the one it just played,
   and keeps a random part of the time it had already spent on its own card. Its form also wanders a little during a game
   (good and bad streaks), and it is never faster than 0.35 s. The timing is in `server/bot.js`.
