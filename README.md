@@ -8,7 +8,9 @@ that also appears on the card in the middle; the first player to get rid of all 
 - Rooms with 4-letter codes, any number of players per room (the lobby shows a warning above 6), any number of rooms at the same time.
 - 10 deck sizes from 7 to 273 cards and a configurable number of cards per player.
 - Accounts for custom images: upload your own pictures and use them as the symbols.
-- Win tally per room, detailed results after every game.
+- Win tally per room, detailed results after every game, own statistics for accounts.
+- Optional extras, out of the way of the normal game: collect mode, teams, best-of-N matches, watching, sound, vibration,
+  keyboard play and a colour-blind mode.
 - A crude admin overview with usage statistics.
 - One small Node.js server, SQLite for storage, one Docker container.
 
@@ -25,6 +27,7 @@ The name is a setting (`APP_NAME`, see below); "MatchMe" is just the default.
   - [Deploying with Docker and nginx](#deploying-with-docker-and-nginx)
   - [How to play](#how-to-play)
   - [Room settings](#room-settings)
+  - [Personal settings](#personal-settings)
   - [Accounts and custom images](#accounts-and-custom-images)
     - [Default images](#default-images)
   - [Which images a player downloads](#which-images-a-player-downloads)
@@ -149,12 +152,26 @@ The room creator (marked with a star in the lobby) chooses:
 
 - **Penalty for a wrong symbol.** 1 to 5 seconds (default 3). It is enforced by the server, with the chosen length.
 
-- **Game ends when.** Only one player is left (default), or the first / top N players have finished. If players leave, the game ends as soon as the rule is met by those who remain. With bots in the game it also ends once every human player has finished (nobody has to watch the bots race).
+- **Game ends when.** Only one player is left (default), or the first / top N players have finished (classic mode without teams). If players leave, the game ends as soon as the rule is met by those who remain. With bots in the game it also ends once every human player has finished (nobody has to watch the bots race).
+
+- **Game mode** (Advanced settings). *Classic* is the normal game. In *Collect* everybody holds a single card and a pile lies in
+  the middle: whoever finds the match **takes the centre card**, which becomes their new card, and the next card of the pile
+  appears. When the pile is empty, the most cards win (a draw goes to whoever got there first). *Cards per player* sets the size
+  of the pile (`players × cards`); as everybody also holds a card, a deck allows at most `deck size ÷ players − 1` each.
+
+- **Teams** (Advanced settings). 2 to 4 teams, dealt out evenly; click your team in the player list to switch (the creator can
+  move everybody). Classic: the first team whose players have **all** played their cards wins. Collect: the team with the most
+  cards per player wins, so teams of different size are fair. A game needs players in at least two teams, and nobody can join
+  a running team game late. In the game everybody has the colour of their team.
+
+- **Match length** (Advanced settings). Best of 3, 5 or 7 games: the first with 2, 3 or 4 wins takes the match. The standing is
+  shown in the lobby and after every game; cancelled games do not count, and changing the mode, the teams or the match length
+  starts a new match. Everything that differs from the normal game is announced in the lobby and during the countdown.
 
 - **Bots.** *Add a bot* puts a computer player ("🤖 Bot 1", …) in the room, up to 8. Bots are always ready, get a stack like everybody
   else, show up in the results and the win tally, and play by the same rules: the server runs them and checks their clicks like
-  anybody's. *Remove* (in the bot's row or the player list) takes one out. For every bot the creator picks a preset (Easy, Medium,
-  Hard) or sets:
+  anybody's. *Remove* (in the bot's row or the player list) takes one out. For every bot the creator picks a preset (Easy 8 s,
+  Medium 4.5 s, Hard 3 s per card) or sets:
   - **Seconds per card**: how long the bot needs on average to find the match (1 to 20 s, for a card of 8 symbols; cards with
     more symbols take a little longer, smaller ones less).
   - **Variation**: a random ± around that average for every card.
@@ -182,13 +199,24 @@ The creator also has these controls in the lobby:
   Ready button becomes *Join late*. It works as long as the deck still has a full stack of cards nobody was dealt; the
   newcomer then starts with a fresh stack and the others see them appear. Otherwise the button is greyed out (tooltip
   explains) and they wait for the next round.
+- **Watch the game** appears for everybody who sits out a running game: they see the centre card and, read-only, the
+  current card of any player they choose (from the list, or by tapping a name at the top). *Back to lobby* (and from there *Join late*) works at any time.
 - When a setting changes (pictures, deck size, cards per player, penalty, end condition) everybody who was ready is
   un-readied and gets a note saying why. *Ready* is also refused while the deck is too small for the players in the room.
 - **Cancel** stops a countdown or a running game for everybody.
 
+## Personal settings
+
+The ⚙ button (outside a running game) opens settings that apply only to you, on this device. None of
+them changes the rules. Sound and vibration are on at first, the other two are off:
+
+- **Sound** and **Vibration** for a match, a miss and "… was faster!" (vibration needs a phone that supports it; iPhones do not).
+- **Keyboard play** shows a key on every symbol of your card (`1` to `0`, then `Q` to `U`): press it instead of clicking.
+- **Colour-blind mode** uses colours that are easy to tell apart (Okabe-Ito) and gives every player or team a shape as well.
+
 ## Accounts and custom images
 
-Playing needs only a **nickname**. An **account** is only needed to use your own images, so it is offered where it
+Playing needs only a **nickname**. An **account** is only needed to use your own images and to keep statistics (*log in* on the start page), so it is offered where it
 matters: when you click **Create room**, a dialog lets you log in, register, or continue as a guest with the default images.
 
 As room creator with an account, the lobby shows an image editor:
@@ -270,7 +298,11 @@ Other things to know:
 - A limit of 300 images per account (enough for a complete 273-card deck).
 - Uploading many pictures at once is fine: three are uploaded in parallel, a progress bar shows how far it is, and a
   summary lists any pictures that failed. If a limit is hit, the rest is skipped with a clear message.
-- **Delete account** (home screen, needs the password) removes the account, all uploaded images, sets and saved picks.
+- **My statistics** (home screen): games, wins, average time per card, fastest card and misses of the finished games you played while
+  logged in. Games against bots only are listed apart, games on your own are not counted.
+- **Change password** (home screen, needs the current one) logs the account out on **every** device, including this one. Players who
+  are in a room at that moment keep their seat as guests.
+- **Delete account** (home screen, needs the password) removes the account, all uploaded images, sets, saved picks and statistics.
 - Only the room creator edits images, and only with images from their own library. Everybody in the room sees the result.
 
 ### Default images
@@ -310,7 +342,7 @@ What was checked and how it is handled:
   image addresses contain 96 random bits and are never listed publicly, but anyone who has an address (every player in the
   room) can open it by design. Browsers may keep a cached copy after an image was deleted.
 - **Abuse.** Rate limits (per IP address, or per user where logged in): 10 registrations per hour, 20 logins per 10 minutes,
-  400 uploads per 10 minutes, 5 account deletions per 10 minutes; limits are 300 images per account and 8 MB per upload.
+  400 uploads per 10 minutes, 5 account deletions and 5 password changes per 10 minutes; limits are 300 images per account and 8 MB per upload.
   Too many requests get `429`. Behind a reverse proxy set `TRUST_PROXY=1`.
 - **Robustness.** A malformed URL no longer crashes the server (it gets `400`). All pages carry `nosniff`, `X-Frame-Options:
   DENY` and `Referrer-Policy: no-referrer`. Passwords use scrypt with a random salt and constant-time comparison. All user
@@ -338,10 +370,13 @@ Statistics are stored in the same SQLite database (`DATA_DIR/matchme.sqlite`):
   `game_started`, `game_finished`, `game_cancelled`, `register`, `login`, `account_deleted`, `image_uploaded`;
 - table `games(ts, cards, players, stack, duration_ms, misses, custom_images)`: one row per finished game.
 
-They are **anonymous**: no nicknames, user names, IP addresses or room codes are stored. A failure while writing statistics
+These two are **anonymous**: no nicknames, user names, IP addresses or room codes are stored. A failure while writing statistics
 never affects a game. To look further, query the file with `sqlite3`, for example
 `SELECT date(ts/1000,'unixepoch'), COUNT(*) FROM events WHERE type='game_finished' GROUP BY 1;`.
 To start over, delete the rows (`DELETE FROM events; DELETE FROM games;`).
+
+The players' own statistics are kept apart, in `player_games` (one row per finished game of a logged-in player, tied to the
+account). The admin page does not show them, and they are deleted together with the account.
 
 ## Connection handling
 
@@ -391,7 +426,7 @@ server/admin.js      the admin page and its Basic-auth check
 server/env.js        loads .env
 server/bot.js        bots: settings, presets and how long a bot takes for a card
 server/*.test.js     tests
-public/              the browser client: index.html, app.js, editor.js + segment.js + cutout.js (picture editor), style.css, 404.html, img/ (default images)
+public/              the browser client: index.html, app.js, settings.js (personal settings, sound), editor.js + segment.js + cutout.js (picture editor), style.css, 404.html, img/ (default images)
 scripts/fetch-model.js  downloads the editor's model into public/models and public/vendor (runs after npm install)
 assets/              original images of the first version (not served)
 data/                database and uploads at runtime (created automatically, git-ignored)
@@ -407,14 +442,16 @@ Dockerfile, docker-compose.yml, .env.example
 | `GET /api/me`, `POST /api/logout`                | Who am I / end the session.                                      |
 | `GET/POST /api/images`, `DELETE /api/images/:id` | The user's image library (POST body = the image file).           |
 | `GET /api/export?set=<id\|all>`, `POST /api/import` | Zip export of a set / everything, and import of such a zip (POST body = the zip).                |
+| `GET /api/stats`                                 | The account's own statistics.                                    |
+| `POST /api/change-password`                      | New password, ends all sessions (body: password, newPassword).   |
 | `POST /api/delete-account`                       | Delete the account and its images (body: password).              |
 | `GET /admin`                                     | Admin overview (Basic auth).                                     |
 | `GET /u/<id>.webp`                               | Uploaded images (random, unguessable ids).                       |
 
 **WebSocket messages** (JSON, field `t` is the type). Browser to server: `create`, `join`, `ready`, `leave`, `setdeck`,
-`setstack`, `setranks`, `addbot`, `setbot`, `joinlate`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
+`setstack`, `setranks`, `setmode`, `setteams`, `setseries`, `setteam`, `addbot`, `setbot`, `joinlate`, `watch`, `setimage`, `resetimages`, `play`, `cancel`, `ping`. Server to browser: `joined`, `lobby`, `count`, `start`,
 `newplayer`, `play`, `rej` (with `why: "wrong"` or `"late"` for a penalised or too-slow click), `prog`, `end`, `cancelled`, `notice`,
-`error`, `editerr`, `pong`.
+`error`, `editerr`, `loggedout`, `pong`.
 
 ## Tests
 
@@ -425,7 +462,7 @@ npm test
 Runs the server tests: all deck sizes are verified as perfect decks (every pair of cards shares exactly one symbol), full
 games over real WebSockets including race conditions, room settings, cancel, results and win tally, accounts, the image
 library rules, account deletion, upload processing and security (downscaling, refused formats, decompression bombs, served
-headers, path tricks, malformed URLs), the background-removal outline on synthetic pictures, rate limiting, the penalty rules with a controlled clock, bots (timing, settings, legal plays, penalties, end of the game), the admin page and the
+headers, path tricks, malformed URLs), the background-removal outline on synthetic pictures, rate limiting, the penalty rules with a controlled clock, bots (timing, settings, legal plays, penalties, end of the game), collect mode, teams, matches and watching (including hundreds of random games over every deck, mode and number of teams), own statistics, password changes, the admin page and the
 statistics.
 
 ## Troubleshooting

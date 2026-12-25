@@ -45,6 +45,13 @@ test('bot timing: average ± variation, the smart factors, form and the floor', 
   assert.equal(f, 0.8);
 });
 
+test('the browser offers the same bot presets as the server', () => {
+  const app = require('fs').readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+  const inApp = Function('return ' + /const BOT_PRESETS = (\{.*\});/.exec(app)[1])();
+  assert.deepEqual(inApp, bots.PRESETS);
+  assert.deepEqual(Object.values(inApp).map((p) => p.ms), [8000, 4500, 3000]);
+});
+
 test('bot settings are checked', () => {
   assert.deepEqual(bots.cleanSettings({ ms: 3000, jitter: 500, err: 5, extra: 1 }), { ms: 3000, jitter: 500, err: 5 });
   for (const bad of [null, {}, { ms: 100, jitter: 0, err: 0 }, { ms: 3000, jitter: -1, err: 0 }, { ms: 3000, jitter: 0, err: 50 }, { ms: 1.5, jitter: 0, err: 0 }, { ms: '3000', jitter: 0, err: 0 }])
@@ -97,7 +104,7 @@ test('the creator adds, changes and removes bots; they are always ready, never h
   b.sendj({ t: 'setbot', id: bot.id, ms: 2000, jitter: 0, err: 0 });      // not the creator: ignored
   a.sendj({ t: 'setbot', id: ja.you, ms: 2000, jitter: 0, err: 0 });      // not a bot: ignored
   a.sendj({ t: 'setbot', id: bot.id, ms: 2500, jitter: 500, err: 10 });
-  l = await a.next('lobby', (m) => m.players[2] && m.players[2].bot.ms !== 3500);
+  l = await a.next('lobby', (m) => m.players[2] && m.players[2].bot.ms !== bots.PRESETS.medium.ms);
   assert.deepEqual(l.players[2].bot, { ms: 2500, jitter: 500, err: 10 });
 
   // nobody can take a bot's seat, and a bot cannot become host

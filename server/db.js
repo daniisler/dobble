@@ -31,6 +31,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS events_type_ts ON events(type, ts);
   CREATE TABLE IF NOT EXISTS games (
     ts INTEGER NOT NULL, cards INTEGER, players INTEGER, stack INTEGER, duration_ms INTEGER, misses INTEGER, custom_images INTEGER);
+  -- finished games of logged-in players, for their own statistics page (people: how many other humans took part)
+  CREATE TABLE IF NOT EXISTS player_games (
+    user_id INTEGER NOT NULL, ts INTEGER NOT NULL, mode TEXT NOT NULL, cards INTEGER, players INTEGER, people INTEGER, won INTEGER,
+    played INTEGER, misses INTEGER, time_ms INTEGER, best_ms INTEGER);
+  CREATE INDEX IF NOT EXISTS player_games_user ON player_games(user_id);
   -- an account can have several named "sets" of picks (which library image replaces which slot of the deck)
   CREATE TABLE IF NOT EXISTS sets (
     id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, created INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0);
@@ -78,6 +83,8 @@ const q = {
   allImageFiles: db.prepare('SELECT id, ext FROM images WHERE user_id = ?'),
   delImages: db.prepare('DELETE FROM images WHERE user_id = ?'),
   delSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
+  delPlayerGames: db.prepare('DELETE FROM player_games WHERE user_id = ?'),
+  setPassword: db.prepare('UPDATE users SET salt = ?, hash = ? WHERE id = ?'),
   delUser: db.prepare('DELETE FROM users WHERE id = ?'),
   setSel: db.prepare('INSERT INTO set_selections (set_id, slot, image_id) VALUES (?,?,?)'),
 };
@@ -87,6 +94,21 @@ const insertEvent = db.prepare('INSERT INTO events (ts, type) VALUES (?, ?)');
 const insertGame = db.prepare('INSERT INTO games (ts, cards, players, stack, duration_ms, misses, custom_images) VALUES (?,?,?,?,?,?,?)');
 function logEvent(type) { try { insertEvent.run(Date.now(), type); } catch { } }
 function logGame(g) { try { insertGame.run(Date.now(), g.cards, g.players, g.stack, g.durationMs, g.misses, g.customImages); } catch { } }
+
+// ---- a player's own statistics (accounts only): wins count in games against other people, games against bots only are kept apart
+const insertPlayerGame = db.prepare('INSERT INTO player_games (user_id, ts, mode, cards, players, people, won, played, misses, time_ms, best_ms) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+function logPlayerGame(userId, g) {
+  try { insertPlayerGame.run(userId, Date.now(), g.mode, g.cards, g.players, g.people, g.won ? 1 : 0, g.played, g.misses, g.timeMs, g.bestMs); } catch { }
+}
+const playerTotals = db.prepare(`SELECT
+    COALESCE(SUM(people > 0), 0) AS games, COALESCE(SUM(people > 0 AND won), 0) AS wins,
+    COALESCE(SUM(people = 0), 0) AS botGames, COALESCE(SUM(people = 0 AND won), 0) AS botWins,
+    COALESCE(SUM(played), 0) AS cards, COALESCE(SUM(misses), 0) AS misses, SUM(time_ms) AS ms, MIN(best_ms) AS bestMs
+  FROM player_games WHERE user_id = ?`);
+function playerStats(userId) {
+  const { ms, ...t } = playerTotals.get(userId);
+  return { ...t, avgMs: t.cards ? Math.round(ms / t.cards) : null };
+}
 
 function statsOverview(days = 14) {
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -109,9 +131,16 @@ function statsOverview(days = 14) {
 
 const hash = (pw, salt) => crypto.scryptSync(pw, salt, 64).toString('hex');
 
+function checkNewPassword(pw) {
+  if (typeof pw !== 'string' || pw.length < 6 || pw.length > 100) throw new Error('Password must be 6+ characters');
+}
+function samePassword(u, password) {
+  return typeof password === 'string' && crypto.timingSafeEqual(Buffer.from(hash(password, u.salt), 'hex'), Buffer.from(u.hash, 'hex'));
+}
+
 function register(username, password) {
   if (!/^[A-Za-z0-9_]{3,16}$/.test(username)) throw new Error('Username: 3-16 letters, digits or _');
-  if (typeof password !== 'string' || password.length < 6 || password.length > 100) throw new Error('Password must be 6+ characters');
+  checkNewPassword(password);
   if (q.userByName.get(username)) throw new Error('Username taken');
   const salt = crypto.randomBytes(16).toString('hex');
   q.insertUser.run(username, salt, hash(password, salt), Date.now());
@@ -122,13 +151,21 @@ function register(username, password) {
 function login(username, password) {
   const u = q.userByName.get(String(username));
   const bad = new Error('Wrong username or password');
-  if (!u || typeof password !== 'string') throw bad;
-  const a = Buffer.from(hash(password, u.salt), 'hex'), b = Buffer.from(u.hash, 'hex');
-  if (!crypto.timingSafeEqual(a, b)) throw bad;
+  if (!u || !samePassword(u, password)) throw bad;
   const token = crypto.randomBytes(24).toString('hex');
   q.insertSession.run(token, u.id, Date.now());
   logEvent('login');
   return { token, username: u.username };
+}
+
+// a new password ends every session of the account, on every device
+function changePassword(userId, password, newPassword) {
+  const u = q.userById.get(userId);
+  if (!u || !samePassword(u, password)) throw new Error('Wrong password');
+  checkNewPassword(newPassword);
+  const salt = crypto.randomBytes(16).toString('hex');
+  q.setPassword.run(salt, hash(newPassword, salt), userId);
+  q.delSessions.run(userId);
 }
 
 const userForToken = (t) => (typeof t === 'string' && t.length === 48 ? q.sessionUser.get(t) || null : null);
@@ -248,20 +285,18 @@ async function importZip(userId, buf) {
   return { images: newId.size, sets, skipped, allSets: listSets(userId) };
 }
 
-// ---- account deletion: the user, their sessions, saved picks and every uploaded image (rows and files)
+// ---- account deletion: the user, their sessions, statistics, saved picks and every uploaded image (rows and files)
 function deleteAccount(userId, password) {
   const u = q.userById.get(userId);
-  if (!u || typeof password !== 'string') throw new Error('Wrong password');
-  const a = Buffer.from(hash(password, u.salt), 'hex'), b = Buffer.from(u.hash, 'hex');
-  if (!crypto.timingSafeEqual(a, b)) throw new Error('Wrong password');
+  if (!u || !samePassword(u, password)) throw new Error('Wrong password');
   const urls = [];
   for (const r of q.allImageFiles.all(userId)) {
     urls.push(`/u/${r.id}.${r.ext}`);
     fs.rmSync(path.join(UPLOADS, `${r.id}.${r.ext}`), { force: true });
   }
-  q.delUserSelections.run(userId); q.delSets.run(userId); q.delImages.run(userId); q.delSessions.run(userId); q.delUser.run(userId);
+  q.delUserSelections.run(userId); q.delSets.run(userId); q.delImages.run(userId); q.delSessions.run(userId); q.delPlayerGames.run(userId); q.delUser.run(userId);
   logEvent('account_deleted');
   return urls;
 }
 
-module.exports = { exportZip, importZip, logEvent, logGame, statsOverview, deleteAccount, loadSelections, saveSelection, clearSelections, listSets, latestSet, setOwnedBy, createSet, renameSet, deleteSet, touchSet, register, login, logout, userForToken, addImage, listImages, imageOwnedBy, deleteImage, UPLOADS, MAX_BYTES };
+module.exports = { logPlayerGame, playerStats, changePassword, exportZip, importZip, logEvent, logGame, statsOverview, deleteAccount, loadSelections, saveSelection, clearSelections, listSets, latestSet, setOwnedBy, createSet, renameSet, deleteSet, touchSet, register, login, logout, userForToken, addImage, listImages, imageOwnedBy, deleteImage, UPLOADS, MAX_BYTES };

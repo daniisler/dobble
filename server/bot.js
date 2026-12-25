@@ -5,9 +5,9 @@
 
 const MAX_BOTS = 8;
 const PRESETS = {
-  easy: { ms: 6000, jitter: 2000, err: 10 },
-  medium: { ms: 3500, jitter: 1500, err: 5 },
-  hard: { ms: 2000, jitter: 750, err: 2 },
+  easy: { ms: 8000, jitter: 3000, err: 10 },
+  medium: { ms: 4500, jitter: 1500, err: 5 },
+  hard: { ms: 3000, jitter: 1000, err: 2 },
 };
 const LIMITS = { ms: [500, 20000], jitter: [0, 5000], err: [0, 30] };
 

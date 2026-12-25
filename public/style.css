@@ -2,7 +2,7 @@
   --input:#0c0f17; --line:#2c3449; --sec:#2c3449; --sec-fg:#fff; --track:#222a3d; --shadow:#0008; --cell-line:transparent; --err:#ff8a8a; }
 :root[data-theme="light"] { --bg:#eef1f7; --panel:#ffffff; --fg:#1a1f2e; --muted:#5b647c; --ok:#14a85a;
   --input:#f4f6fb; --line:#c9cfdd; --sec:#dfe3ee; --sec-fg:#1a1f2e; --track:#d5dae7; --shadow:#2a355a30; --cell-line:#d5dae7; --err:#c0392b; }
-#theme { position:fixed; top:10px; right:10px; z-index:20; background:var(--sec); color:var(--sec-fg); padding:8px 12px; font-size:1.1rem; line-height:1; }
+#theme, #settings { position:fixed; top:10px; right:10px; z-index:20; background:var(--sec); color:var(--sec-fg); padding:8px 12px; font-size:1.1rem; line-height:1; }
 * { box-sizing: border-box; }
 html, body { margin:0; height:100%; background:var(--bg); color:var(--fg);
   font:16px/1.4 system-ui, sans-serif; overscroll-behavior:none; }
@@ -120,7 +120,7 @@ a { color:var(--accent); }
 
 /* game screen fills the viewport exactly; the cards are sized in JS (fitCards) to use all the space */
 #game.active { height:100dvh; min-height:0; overflow:hidden; }
-body:has(#game.active) #theme { display:none; }
+body:has(#game.active) :is(#theme, #settings) { display:none; }
 @media (max-width:600px), (max-height:500px) {
   #hud { font-size:.8rem; gap:6px; margin:0 6px 0 92px; }
   #hud span { padding:2px 8px; }
@@ -217,3 +217,33 @@ input, textarea, select { -webkit-user-select:text; user-select:text; }   /* typ
 
 #view-reset { position:absolute; top:6px; right:6px; z-index:2; line-height:1.2; opacity:.92; }
 #mine .finished { display:flex; align-items:center; justify-content:center; height:100%; padding:1em; text-align:center; font-size:1.2rem; font-weight:700; color:var(--ok); }
+
+/* personal settings and statistics */
+#settings { right:62px; }
+@media (max-width:800px) { #lobby .alert:not([hidden]) { margin-top:36px; } #lobby .alert:not([hidden]) ~ .alert { margin-top:0; } }   /* not under the two buttons */
+dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:16px; padding:20px; width:min(400px, calc(100vw - 24px)); }
+dialog[open] { display:flex; flex-direction:column; gap:12px; }
+dialog::backdrop { background:#000a; }
+dialog h3 { margin:0; }
+#settingsdlg label { display:flex; gap:12px; align-items:flex-start; cursor:pointer; }
+#settingsdlg input { width:22px; height:22px; flex:none; margin:2px 0 0; accent-color:var(--accent); }
+#settingsdlg small { display:block; color:var(--muted); }
+#statsgrid { display:grid; grid-template-columns:repeat(auto-fit, minmax(100px, 1fr)); gap:8px; }
+#statsgrid div { background:var(--input); border-radius:10px; padding:10px; text-align:center; }
+#statsgrid b { display:block; font-size:1.3rem; } #statsgrid span { color:var(--muted); font-size:.8rem; }
+#nickrow { text-align:center; } #nickrow .link { margin-top:8px; font-size:.9rem; }
+#pwform, #guestpart { display:flex; flex-direction:column; gap:10px; }
+
+/* options beyond the normal game: teams, collect mode, matches, watching, keyboard play */
+#rules { white-space:pre-line; color:var(--fg); }
+.team { display:inline-block; margin-left:4px; padding:2px 10px; border-radius:999px; border:2px solid var(--c); background:none; color:var(--fg); font-size:.8rem; font-weight:600; }
+button.team.small { padding:2px 10px; font-size:.8rem; }
+#hud .teamsum { background:color-mix(in srgb, var(--c) 28%, var(--panel)); font-weight:700; }
+#countnote { font-size:1.1rem; font-weight:600; text-align:center; margin:0; padding:0 20px; white-space:pre-line; }
+#matchline { margin:0; font-weight:700; text-align:center; }
+#watchbar { display:flex; gap:10px; align-items:center; justify-content:center; padding:4px 0 10px; }
+#watchbar select { width:auto; max-width:46vw; padding:6px 10px; }
+#mine.readonly { cursor:default; box-shadow:0 0 0 3px var(--line), 0 6px 30px var(--shadow); }
+#hud .watchable { cursor:pointer; }
+#hud .watched { outline:2px solid var(--fg); outline-offset:1px; font-weight:700; }
+.card .key { position:absolute; transform:translate(-50%,-50%); pointer-events:none; min-width:1.7em; padding:1px 5px; border-radius:6px; background:#10131ce0; color:#fff; border:1px solid #fff; font:700 clamp(.7rem, 2vmin, 1rem)/1.4 system-ui, sans-serif; text-align:center; }

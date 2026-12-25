@@ -168,6 +168,12 @@ function onMsg(m) {
       setSeat(null); mySets = null; me = null; lobby = null; G = null; hideConn(); show('home');
       $('homeerr').textContent = 'The room creator removed you from the room.';
       break;
+    case 'loggedout':                          // our session has ended (the password was changed, maybe on another device)
+      if (!token) break;
+      clearSession();
+      if (lobby) renderEditor();
+      $('homeerr').textContent = 'You have been logged out. Please log in again.';
+      break;
     case 'sets': mySets = m; renderSets(); break;
     case 'editerr': $('editorerr').textContent = m.msg; break;
     case 'notice': setNotice(m.msg); break;
@@ -193,14 +199,14 @@ async function api(method, url, body, raw) {
 function renderAuth() {
   $('nickrow').hidden = !!username;
   $('member').hidden = !username;
-  if (!username) $('delform').hidden = true;
+  if (!username) $('delform').hidden = $('pwform').hidden = true;
   $('whoami').textContent = username || '';
 }
 function setSession(r) { token = r.token; username = r.username; localStorage.setItem('token', token); }
 function clearSession() { mySets = null; token = null; username = null; library = []; localStorage.removeItem('token'); renderAuth(); }
 
 $('btn-logout').onclick = async () => { try { await api('POST', '/api/logout'); } catch { } clearSession(); };
-$('btn-delete').onclick = () => { $('delform').hidden = false; $('delerr').textContent = ''; $('delpass').focus(); };
+$('btn-delete').onclick = () => { closePassword(); $('delform').hidden = false; $('delerr').textContent = ''; $('delpass').focus(); };
 $('del-cancel').onclick = () => { $('delform').hidden = true; $('delpass').value = ''; };
 $('del-go').onclick = async () => {
   try {
@@ -208,6 +214,34 @@ $('del-go').onclick = async () => {
     $('delpass').value = ''; $('delform').hidden = true; clearSession();
     $('homeerr').textContent = 'Your account and all your images were deleted.';
   } catch (e) { $('delerr').textContent = e.message; }
+};
+
+$('btn-password').onclick = () => { $('pwform').hidden = false; $('delform').hidden = true; $('pwerr').textContent = ''; $('pw-old').focus(); };
+function closePassword() { $('pwform').hidden = true; for (const id of ['pw-old', 'pw-new', 'pw-again']) $(id).value = ''; }
+$('pw-cancel').onclick = closePassword;
+$('pw-go').onclick = async () => {
+  if ($('pw-new').value !== $('pw-again').value) { $('pwerr').textContent = 'The two new passwords are not the same.'; return; }
+  try {
+    await api('POST', '/api/change-password', { password: $('pw-old').value, newPassword: $('pw-new').value });
+    closePassword(); clearSession();
+    $('homeerr').textContent = 'Password changed. You are logged out on every device: log in with the new password.';
+  } catch (e) { $('pwerr').textContent = e.message; }
+};
+$('btn-stats').onclick = async () => {
+  $('homeerr').textContent = '';
+  let s;
+  try { s = await api('GET', '/api/stats'); } catch (e) { $('homeerr').textContent = e.message; return; }
+  const tiles = [
+    ['Games', s.games], ['Wins', s.wins], ['Games won', s.games ? Math.round(100 * s.wins / s.games) + ' %' : '–'],
+    ['Average per card', s.avgMs == null ? '–' : fmtS(s.avgMs)], ['Fastest card', s.bestMs == null ? '–' : fmtS(s.bestMs)],
+    ['Cards played', s.cards], ['Misses', s.misses],
+  ];
+  $('statsgrid').replaceChildren(...tiles.map(([label, v]) => {
+    const d = document.createElement('div'), b = document.createElement('b'), t = document.createElement('span');
+    b.textContent = v; t.textContent = label; d.append(b, t); return d;
+  }));
+  $('statsbots').textContent = s.botGames ? `Against bots only: ${s.botGames} game${s.botGames === 1 ? '' : 's'}, ${s.botWins} won. They count for the times, cards and misses, not for games and wins.` : '';
+  $('statsdlg').showModal();
 };
 
 $('btn-join').onclick = () => {
@@ -224,10 +258,21 @@ const createRoom = (name) => {
 $('btn-create').onclick = () => {
   $('homeerr').textContent = '';
   if (username) return createRoom();
+  openAccountDialog(false);
+};
+$('btn-login').onclick = () => { $('homeerr').textContent = ''; openAccountDialog(true); };
+// the same form serves for creating a room (log in, register or go on as a guest) and for just logging in
+let loginOnly = false;
+function openAccountDialog(only) {
+  loginOnly = only;
+  $('dlgtitle').textContent = only ? 'Log in' : 'Create a room';
+  $('dlg-login').textContent = only ? 'Log in' : 'Log in & create';
+  $('dlg-register').textContent = only ? 'Register' : 'Register & create';
+  $('guestpart').hidden = only;
   $('homepanel').hidden = true; $('createdlg').hidden = false; $('dlgerr').textContent = '';
   $('guestnick').value = $('nick').value;
   $('user').focus();
-};
+}
 function closeCreateDialog() { $('homepanel').hidden = false; $('createdlg').hidden = true; }
 $('dlg-back').onclick = closeCreateDialog;
 async function authThenCreate(mode) {
@@ -235,7 +280,7 @@ async function authThenCreate(mode) {
     setSession(await api('POST', '/api/' + mode, { username: $('user').value, password: $('pass').value }));
     $('pass').value = ''; renderAuth();
     await loadLibrary();
-    createRoom();
+    if (loginOnly) closeCreateDialog(); else createRoom();
   } catch (e) { $('dlgerr').textContent = e.message; }
 }
 $('createdlg').onsubmit = () => { authThenCreate('login'); return false; };
@@ -262,6 +307,47 @@ function onLobby(m) {
   if (G && G.results) { G.pendingLobby = m; return; }
   showLobby();
 }
+// ---- options that go beyond the normal game (Advanced settings)
+const teamName = (t) => 'Team ' + 'ABCD'[t];
+const MODE_NAMES = { classic: 'Classic: be the first without cards', collect: 'Collect: win the most cards' };
+const winsNeeded = (series) => (series + 1) / 2;
+const seriesLabel = (v) => (v === 1 ? 'Single games' : `Best of ${v}: first to ${winsNeeded(v)} wins`);
+function specialRules(m) {                   // what everybody should know before the game; nothing for a normal game
+  const out = [];
+  if (m.mode === 'collect') out.push('🃏 Collect: find the match to take the card in the middle. Most cards wins');
+  if (m.teams) out.push(`👥 ${m.teams} teams` + (m.mode === 'collect' ? '' : ': the first team without cards wins'));
+  if (m.series > 1) out.push(`🏁 First to ${winsNeeded(m.series)} wins the match`);
+  return out;
+}
+// the standing of a best-of-N match: "Ann 2 : 1 Bob"; names: id -> name (players who have left are not shown)
+function matchText(match, teams, names) {
+  const rows = teams ? Array.from({ length: teams }, (_, t) => [teamName(t), match.scores['t' + t] || 0]) : Object.keys(names).map((id) => [names[id], match.scores[id] || 0]);
+  return rows.sort((a, b) => b[1] - a[1]).map(([n, w]) => `${n} ${w}`).join(' · ');
+}
+function fillSelect(sel, values, label, value, isCreator, labelId) {
+  if (sel.options.length !== values.length) sel.replaceChildren(...values.map((v) => { const o = document.createElement('option'); o.value = v; o.textContent = label(v); return o; }));
+  sel.value = value; sel.hidden = !isCreator; $(labelId).hidden = !isCreator;
+}
+function renderRules(m, isCreator) {
+  const rules = specialRules(m), names = Object.fromEntries(m.players.map((p) => [p.id, p.name]));
+  if (m.match && Object.keys(m.match.scores).length) rules.push((m.match.over ? 'Last match: ' : 'Match so far: ') + matchText(m.match, m.teams, names));
+  $('rules').hidden = !rules.length; $('rules').textContent = rules.join('\n');
+  fillSelect($('mode'), Object.keys(MODE_NAMES), (v) => MODE_NAMES[v], m.mode, isCreator, 'modelabel');
+  $('modetext').textContent = !isCreator ? `Game mode: ${MODE_NAMES[m.mode]}` : m.mode === 'collect'
+    ? 'Everybody holds one card. Whoever finds the match takes the card in the middle, which becomes their new card. When the pile is empty, the most cards win.' : 'The normal game.';
+  fillSelect($('teams'), [0, 2, 3, 4], (v) => (v ? `${v} teams` : 'No teams'), m.teams, isCreator, 'teamslabel');
+  const sizes = Array.from({ length: m.teams }, (_, t) => m.players.filter((p) => p.team === t).length);
+  $('teamstext').textContent = !m.teams ? (isCreator ? 'Everybody plays for themselves.' : 'No teams')
+    : (m.mode === 'collect' ? 'The team with the most cards per player wins.' : 'The first team whose players have all played their cards wins.')
+    + ' Click a team name in the player list to switch.' + (new Set(sizes).size > 1 ? ' The teams are not equally big at the moment.' : '');
+  fillSelect($('series'), [1, 3, 5, 7], seriesLabel, m.series, isCreator, 'serieslabel');
+  $('seriestext').textContent = isCreator ? (m.series > 1 ? 'Wins are counted over several games.' : '') : `Match length: ${seriesLabel(m.series)}`;
+}
+$('mode').onchange = (e) => send({ t: 'setmode', v: e.target.value });
+$('teams').onchange = (e) => send({ t: 'setteams', v: +e.target.value });
+$('series').onchange = (e) => send({ t: 'setseries', v: +e.target.value });
+$('btn-watch').onclick = () => send({ t: 'watch', v: true });
+$('btn-unwatch').onclick = () => { send({ t: 'watch', v: false }); G = null; $('banner').hidden = true; if (lobby) showLobby(); };
 const deckLabel = (d) => `${d.cards} cards · ${d.perCard} symbols per card`;
 function showLobby() {
   const m = lobby;
@@ -273,6 +359,12 @@ function showLobby() {
     const li = document.createElement('li');
     li.innerHTML = '<span></span><span></span>';
     li.children[0].textContent = p.name + (p.id === m.creator ? ' ★' : '') + (p.id === me ? ' (you)' : '');
+    if (p.team !== undefined) {                                // own team: click to switch; the creator can move everybody
+      const may = m.state === 'lobby' && (isCreator || p.id === me), b = document.createElement(may ? 'button' : 'span');
+      b.className = 'team' + (may ? ' small' : ''); b.textContent = Settings.mark(p.team) + teamName(p.team); b.style.setProperty('--c', Settings.color(p.team));
+      if (may) { b.title = 'Switch to the next team'; b.onclick = () => send({ t: 'setteam', id: p.id, team: (p.team + 1) % m.teams }); }
+      li.children[0].append(' ', b);
+    }
     // from the second finished game on, show the wins in this room
     li.children[1].textContent = (m.games >= 2 ? `🏆 ${p.wins}` + (p.ready ? ' · ' : '') : '') + (p.away ? 'reconnecting…' : p.ready ? 'ready' : '');
     if (p.ready) li.children[1].className = 'ready';
@@ -288,7 +380,7 @@ function showLobby() {
       k.onclick = () => send({ t: 'kick', id: p.id });
       li.children[1].append(' ', k);
     }
-    if (p.sit) li.children[1].textContent = 'sitting out';
+    if (p.sit) li.children[1].textContent = p.watch ? 'watching' : 'sitting out';
     $('playerlist').appendChild(li);
   }
   // deck size: the creator picks, everybody sees
@@ -312,7 +404,8 @@ function showLobby() {
   const np = m.players.length, tooMany = m.stack > m.maxStack;
   $('stacktext').textContent = tooMany
     ? `${np} player${np === 1 ? '' : 's'} × ${m.stack} cards is more than this deck can deal. At most ${m.maxStack} per player, so lower it or choose a bigger deck.`
-    : isCreator ? `Each player gets ${m.stack} cards and the first to play them all wins. With ${np} player${np === 1 ? '' : 's'} this deck allows up to ${m.maxStack} each.`
+    : m.mode === 'collect' ? `The pile has ${m.stack} cards for every player` + (isCreator ? `: ${m.stack * np} with ${np} player${np === 1 ? '' : 's'}. This deck allows up to ${m.maxStack} each.` : '.')
+    : isCreator ? `Each player gets ${m.stack} cards${m.teams ? '' : ' and the first to play them all wins'}. With ${np} player${np === 1 ? '' : 's'} this deck allows up to ${m.maxStack} each.`
       : `Cards per player: ${m.stack}`;
   $('stacktext').classList.toggle('err', tooMany);
   // penalty length: the creator chooses, everybody sees
@@ -324,20 +417,23 @@ function showLobby() {
   const maxRanks = Math.max(1, m.players.length - 1);
   const rOpts = [...new Set([0].concat(Array.from({ length: maxRanks }, (_, i) => i + 1), [m.ranks]))].sort((a, b) => a - b);
   rsel.replaceChildren(...rOpts.map((v) => { const o = document.createElement('option'); o.value = v; o.textContent = ranksLabel(v); return o; }));
-  rsel.value = m.ranks; rsel.hidden = !isCreator; $('rankslabel').hidden = !isCreator;
+  const ranksApply = m.mode === 'classic' && !m.teams;           // (the other games have their own end)
+  rsel.value = m.ranks; rsel.hidden = !(isCreator && ranksApply); $('rankslabel').hidden = !(isCreator && ranksApply); $('rankstext').hidden = !ranksApply;
   $('rankstext').textContent = isCreator ? 'The game goes on until this many players have played all their cards.' : `Game ends when: ${ranksLabel(m.ranks)}`;
   $('penaltytext').textContent = isCreator ? 'How long a player is locked out after clicking a wrong symbol.' : `Penalty for a wrong symbol: ${m.penaltyMs / 1000} s`;
   renderBots(m, isCreator);
+  renderRules(m, isCreator);
   const mine = m.players.find((p) => p.id === me);
   const btn = $('btn-ready');
   const running = m.state !== 'lobby' && !!(mine && mine.sit);      // a game is starting or running without us
   btn.classList.toggle('on', !!(mine && mine.ready));
-  btn.textContent = running ? (m.canLate ? 'Join late' : 'Game full') : mine && mine.ready ? 'Ready ✓' : 'Ready';
+  btn.textContent = running ? (m.canLate ? 'Join late' : m.teams ? 'Game is running' : 'Game full') : mine && mine.ready ? 'Ready ✓' : 'Ready';
   $('runningnote').hidden = !running;
+  $('btn-watch').hidden = !(running && m.state === 'playing');
   $('runningnote').textContent = (m.state === 'playing' ? '⏳ A game is currently running. ' : '⏳ A game is starting without you. ') + (m.canLate ? 'You can join late, or wait for the next one.' : 'You can join the next one.');
   const tooSmall = !running && m.stack > m.maxStack;                      // the deck cannot be dealt to everybody in the room
   btn.classList.toggle('waiting', tooSmall);   // (a plain "not allowed" look, so its tooltip still shows)
-  btn.title = running ? (m.canLate ? 'Join the running game now with a fresh stack of cards.' : 'There are not enough cards left in the deck to join this game. You can get ready for the next one when it has finished.')
+  btn.title = running ? (m.canLate ? 'Join the running game now with a fresh stack of cards.' : m.teams ? 'Nobody can join a running team game. You can get ready for the next one when it has finished.' : 'There are not enough cards left in the deck to join this game. You can get ready for the next one when it has finished.')
     : tooSmall ? `This deck is too small for ${m.players.length} players with ${m.stack} cards each. The host has to lower the cards per player (max ${m.maxStack}) or pick a bigger deck.` : '';
   const waiting = m.players.filter((p) => p.id !== me && (!p.ready || p.away)).length;
   $('lobbystatus').textContent = m.state === 'playing' ? ''
@@ -356,7 +452,7 @@ function showLobby() {
   // make sure the full image set for this room is decoded before the player can ready up
   const need = roomUrls(m).filter((u) => !ready.has(u));
   btn.disabled = need.length > 0 || (running && !m.canLate);       // ("Game full" when no stack of cards is left)
-  sn.disabled = need.length > 0;
+  sn.disabled = $('btn-watch').disabled = need.length > 0;
   if (need.length) {
     btn.textContent = 'Loading images…'; Promise.all(need.map(preload)).then(async () => {
       if (lobby !== m) return;
@@ -384,9 +480,9 @@ $('btn-addbot').onclick = () => send({ t: 'addbot', ...BOT_PRESETS.medium });
 
 // ---- bots: computer players the room creator adds (the server runs them; see server/bot.js)
 const MAX_BOTS = 8;
-const BOT_PRESETS = { easy: { ms: 6000, jitter: 2000, err: 10 }, medium: { ms: 3500, jitter: 1500, err: 5 }, hard: { ms: 2000, jitter: 750, err: 2 } };
+const BOT_PRESETS = { easy: { ms: 8000, jitter: 3000, err: 10 }, medium: { ms: 4500, jitter: 1500, err: 5 }, hard: { ms: 3000, jitter: 1000, err: 2 } };
 const BOT_OPTS = {
-  ms: [1000, 1500, 2000, 2500, 3000, 3500, 4000, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000],
+  ms: [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 6000, 7000, 8000, 10000, 12000, 15000, 20000],
   jitter: [0, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000],
   err: [0, 2, 5, 10, 20],
 };
@@ -447,6 +543,7 @@ $('penalty').onchange = (e) => send({ t: 'setpenalty', ms: +e.target.value });
 function onCount(m) {
   $('count').hidden = !m.n;
   $('countnum').textContent = m.n;
+  $('countnote').textContent = lobby ? specialRules(lobby).slice(0, 2).join('\n') : '';
   $('btn-cancel-count').hidden = !(lobby && lobby.creator === me);
 }
 $('btn-cancel-count').onclick = () => send({ t: 'cancel' });
@@ -688,7 +785,21 @@ function precomputeLayouts(cards) {            // spread the work over idle time
   step();
 }
 
+// Keyboard play: every symbol of the own card shows the key that stands for it, numbered from top to bottom.
+let symbolOfKey = {};
+function labelKeys(card, frag) {
+  symbolOfKey = {};
+  if (!Settings.get('keys')) return;
+  layoutCard(card).slice().sort((a, b) => a.y - b.y).forEach((it, i) => {
+    const k = Settings.LABELS[i];
+    symbolOfKey[k] = it.sym;
+    const b = document.createElement('span');
+    b.className = 'key'; b.textContent = k.toUpperCase(); b.style.left = it.x + '%'; b.style.top = it.y + '%';
+    frag.appendChild(b);
+  });
+}
 function drawCard(el, card, interactive) {
+  if (!card) return el.replaceChildren();              // (collect mode: the next card of the pile is not known yet)
   const frag = document.createDocumentFragment();
   for (const it of layoutCard(card)) {
     const src = G.urls[it.sym];
@@ -700,11 +811,15 @@ function drawCard(el, card, interactive) {
     if (interactive) img.className = 'hit';
     frag.appendChild(img);
   }
+  if (interactive) labelKeys(card, frag);
   el.replaceChildren(frag);
 }
 
 // ------------------------------------------------------------ game
-const COLORS = ['#ff4d4d', '#4da3ff', '#3ddc84', '#ffc833', '#c77dff', '#ff8a3d', '#2ee6d6', '#ff6fb5'];
+// a player's colour (and shape in colour-blind mode); in a team game it is the team's
+const tintNo = (id) => (G.teams ? G.team[id] : G.ci[id]) ?? 0;
+const tint = (id) => Settings.color(tintNo(id));
+const badge = (id) => Settings.mark(tintNo(id));
 async function onStart(m) {
   const queue = startQueue = [];
   const urls = [];
@@ -714,10 +829,10 @@ async function onStart(m) {
   startQueue = null;
   layouts.clear();
   G = {
-    active: true, colors: {}, last: null, serverLast: null, serverSym: null, creator: m.creator, urls, stack: m.stack, total: m.total,
-    penaltyMs: m.penaltyMs || 3000, confirmed: 0, pending: [], center: m.center, serverCenter: m.center, penaltyUntil: 0, lockKind: null, pendingSince: null, recent: [], left: {}, places: {}, names: {}
+    active: true, ci: {}, team: {}, mode: m.mode, teams: m.teams, watch: !!m.watch, pile: m.pile, last: null, serverLast: null, serverSym: null, creator: m.creator, urls, stack: m.stack, total: m.total,
+    penaltyMs: m.penaltyMs || 3000, confirmed: 0, pending: [], center: m.center, serverCenter: m.center, serverPile: m.pile, penaltyUntil: 0, lockKind: null, pendingSince: null, recent: [], left: {}, places: {}, names: {}
   };
-  m.players.forEach((p, i) => { G.names[p.id] = p.name; G.colors[p.id] = COLORS[(p.ci ?? i) % COLORS.length]; });
+  m.players.forEach((p, i) => { G.names[p.id] = p.name; G.ci[p.id] = p.ci ?? i; G.team[p.id] = p.team; });
   if (m.resume) {                                  // coming back into a running game: carry on where the server says we are
     G.confirmed = m.resume.played; G.center = G.serverCenter = m.center;
     for (const [id, n] of m.resume.left) G.left[id] = n;
@@ -727,6 +842,10 @@ async function onStart(m) {
   me = m.you;
   $('count').hidden = true; $('overlay').hidden = true; $('banner').hidden = true; $('mine').classList.remove('penalty');
   layoutCard(m.center); m.stack.slice(0, 3).forEach(layoutCard);
+  document.querySelectorAll('dialog[open]').forEach((d) => d.close());      // (settings opened while waiting)
+  $('watchbar').hidden = !G.watch; $('mine').classList.toggle('readonly', G.watch);
+  $('label-mine').textContent = 'Your card: click the match';
+  if (G.watch) { G.hands = Object.fromEntries(m.hands); renderWatch(); }
   show('game');
   fitCards();
   renderAll();
@@ -735,6 +854,7 @@ async function onStart(m) {
   precomputeLayouts(m.stack.slice(3));
   queue.forEach(onMsg);                            // what happened while the pictures were loading
 }
+const collecting = () => G.mode === 'collect';
 const myIndex = () => G.confirmed + G.pending.length;
 
 // Size both cards to use all the space under the top bar: side by side or stacked, whichever gives bigger cards.
@@ -755,14 +875,15 @@ if (window.ResizeObserver) new ResizeObserver(fitCards).observe($('table'));
 // who played the centre card, and which symbol matched (a modest ring on that symbol)
 function setLast(id, sym) {
   G.last = id;
-  const c = id == null ? null : G.colors[id];
+  const c = id == null ? null : tint(id);
   const center = $('center');
   center.style.boxShadow = c ? `0 0 0 8px ${c}, 0 6px 30px var(--shadow)` : '';
   const l = $('label-center');
-  l.textContent = id == null ? 'Centre card' : (id === me ? 'You played this card' : `${G.names[id]} played this card`);
-  l.style.color = c || '';
+  const who = id == null ? '' : badge(id) + (id === me ? 'You' : G.names[id] || 'Someone');
+  l.textContent = collecting() ? (who ? `${who} took it` : 'Centre card') + ` · ${G.pile} left` : who ? `${who} played this card` : 'Centre card';
+  l.style.color = c && !Settings.get('marks') ? c : '';       // (colour-blind mode: plain text, easier to read)
   if (id != null) { center.classList.remove('pop'); void center.offsetWidth; center.classList.add('pop'); }
-  if (c && sym != null) {
+  if (c && sym != null && !collecting()) {
     const el = center.querySelector(`img[data-sym="${sym}"]`);
     if (el) el.style.boxShadow = `0 0 0 3px ${c}99`;
   }
@@ -775,7 +896,30 @@ function renderAll() {
   renderMine();
   renderHud();
 }
+// ---- watching: the lower card is the current card of the player we look at (read-only)
+let watchedId = null;                    // stays the same when we go back to the lobby and return
+function renderWatch() {                 // the list of players; if the one we were looking at is gone, take the next best
+  const m = lobby ? lobby.players : [], ids = Object.keys(G.names).map(Number);
+  if (!ids.includes(watchedId)) watchedId = ids.find((id) => !m.some((p) => p.id === id && p.bot)) ?? ids[0];
+  $('watchsel').replaceChildren(...ids.map((id) => { const o = document.createElement('option'); o.value = id; o.textContent = badge(id) + G.names[id]; return o; }));
+  $('watchsel').value = watchedId;
+}
+function watchPlayer(id) {
+  if (!G || !G.watch || !(id in G.names)) return;
+  watchedId = id; $('watchsel').value = id;
+  renderMine(); renderHud();
+}
+$('watchsel').onchange = (e) => watchPlayer(+e.target.value);
+$('hud').addEventListener('click', (e) => { if (e.target.dataset.id) watchPlayer(+e.target.dataset.id); });      // tapping a name works as well
 function renderMine() {
+  if (G.watch) {
+    const name = G.names[watchedId], place = G.places[watchedId], card = G.hands[watchedId];
+    $('label-mine').textContent = `${badge(watchedId)}${name}'s card`;
+    if (card) return drawCard($('mine'), card, false);
+    const done = document.createElement('div');
+    done.className = 'finished'; done.textContent = place ? `${name} finished ${ordinal(place)}!` : '';
+    return $('mine').replaceChildren(done);
+  }
   const c = G.stack[myIndex()];
   if (c) { drawCard($('mine'), c, true); return; }
   const done = document.createElement('div');
@@ -786,14 +930,25 @@ function renderMine() {
 function renderHud() {
   const hud = $('hud');
   hud.replaceChildren();
-  for (const id of Object.keys(G.names).map(Number)) {
-    const left = id in G.left ? G.left[id] : G.total;
+  const start = collecting() ? 0 : G.total;
+  const countOf = (id) => (id !== me || G.watch ? G.left[id] ?? start : collecting() ? myIndex() : G.stack.length - myIndex());
+  const ids = Object.keys(G.names).map(Number);
+  if (G.teams) {                                    // the totals of the teams first, then the players team by team
+    ids.sort((a, b) => G.team[a] - G.team[b]);
+    for (const t of new Set(ids.map((id) => G.team[id]))) {
+      const s = document.createElement('span');
+      s.className = 'teamsum'; s.style.setProperty('--c', Settings.color(t));
+      s.textContent = `${Settings.mark(t)}${teamName(t)}: ${ids.filter((id) => G.team[id] === t).reduce((n, id) => n + countOf(id), 0)}`;
+      hud.appendChild(s);
+    }
+  }
+  for (const id of ids) {
     const s = document.createElement('span');
-    const mineLeft = id === me ? G.stack.length - myIndex() : left;
     s.dataset.id = id;
-    s.style.setProperty('--c', G.colors[id]);
-    s.textContent = `${G.names[id]}${id === me ? ' (you)' : ''}: ${G.places[id] ? '✓ ' + ordinal(G.places[id]) : mineLeft}`;
+    s.style.setProperty('--c', tint(id));
+    s.textContent = `${badge(id)}${G.names[id]}${id === me ? ' (you)' : ''}: ${G.places[id] ? '✓ ' + ordinal(G.places[id]) : countOf(id)}`;
     if (id === me) s.className = 'me';
+    if (G.watch) s.className = id === watchedId ? 'watched' : 'watchable';
     hud.appendChild(s);
   }
 }
@@ -812,17 +967,27 @@ $('mine').addEventListener('pointerdown', (e) => {
   e.preventDefault();
   const sel = window.getSelection && window.getSelection();
   if (sel && sel.rangeCount) sel.removeAllRanges();
-  if (!G || !G.active) return;
+  if (!G || !G.active || G.watch) return;
   const t = e.target;
   if (!t.dataset || t.dataset.sym === undefined) return;
+  playSymbol(+t.dataset.sym);
+});
+document.addEventListener('keydown', (e) => {               // keyboard play (⚙ settings)
+  if (!G || !G.active || G.watch || !Settings.get('keys') || !$('game').classList.contains('active') || !$('connlost').hidden || document.querySelector('dialog[open]')) return;
+  const k = Settings.keyOf(e);
+  if (k === null || symbolOfKey[k] === undefined) return;
+  e.preventDefault();
+  playSymbol(symbolOfKey[k]);
+});
+function playSymbol(sym) {
   if (performance.now() < G.penaltyUntil) return;
-  const sym = +t.dataset.sym;
   const idx = myIndex(), card = G.stack[idx];
-  if (!card) return;
+  if (!card || !G.center) return;                          // (no centre card: the server is about to tell us the next one)
   if (G.center.includes(sym)) {
+    Settings.feedback('match');
     if (!G.pending.length) G.pendingSince = performance.now();
     G.pending.push(idx);
-    G.center = card;
+    if (collecting()) { G.stack[idx + 1] = G.center; G.center = null; G.pile--; } else G.center = card;
     send({ t: 'play', i: idx, s: sym });
     drawCard($('center'), G.center, false);
     renderMine();
@@ -836,14 +1001,15 @@ $('mine').addEventListener('pointerdown', (e) => {
     send({ t: 'play', i: idx, s: sym });
     if (faster) showFaster(faster.by); else startLockout('wrong');
   }
-});
+}
 
 function onPlay(m) {
   if (!G || !G.active) return;
   const now = performance.now();
   G.recent = G.recent.filter((e) => now - e.at <= 2 * LATE_WINDOW);
   G.recent.push({ prev: G.serverCenter, at: now, by: m.by });      // what the centre card was before this play
-  G.serverCenter = m.card; G.serverLast = m.by; G.serverSym = m.s;
+  const before = G.serverCenter;
+  G.serverCenter = m.card; G.serverPile = m.pile; G.serverLast = m.by; G.serverSym = m.s;
   for (const [id, n] of m.left) G.left[id] = n;
   if (m.place) {
     G.places[m.by] = m.place;
@@ -852,18 +1018,20 @@ function onPlay(m) {
   }
   if (m.by === me) {
     G.confirmed++;
-    const shown = G.pending.shift() !== undefined;
+    let shown = G.pending.shift() !== undefined;
+    if (collecting()) { G.stack.length = G.confirmed; G.stack.push(before); shown = false; }      // our new card; and only now we know the next centre card
     G.pendingSince = G.pending.length ? performance.now() : null;
-    if (!shown) {                          // it had been rolled back (an earlier click on the same card was rejected): show it after all
-      G.center = m.card;
+    if (!shown) {                          // collect mode, or it had been rolled back (an earlier click on the same card was rejected): show it after all
+      G.center = m.card; G.pile = m.pile;
       drawCard($('center'), G.center, false);
       renderMine();
       setLast(me, m.s);
     }
   } else if (!G.pending.length) {
-    G.center = m.card;
+    G.center = m.card; G.pile = m.pile;
     drawCard($('center'), G.center, false);
   }
+  if (G.watch) { G.hands[m.by] = m.hand; if (m.by === watchedId) renderMine(); }
   renderHud();
   if (m.by !== me && !G.pending.length) setLast(m.by, m.s);
 }
@@ -874,19 +1042,22 @@ function onProg(m) {                      // somebody left, or the creator chang
   for (const id of Object.keys(G.names)) if (!present.has(+id)) { delete G.names[id]; delete G.left[id]; }
   for (const [id, n] of m.left) G.left[id] = n;
   updateCancelBtn();
+  if (G.active && G.watch) { renderWatch(); renderMine(); }
   if (G.active) renderHud();
 }
 function onNewPlayer(m) {                  // somebody joined the running game with a fresh stack
   if (!G || !G.active) return;
-  G.names[m.id] = m.name; G.colors[m.id] = COLORS[m.ci % COLORS.length];
+  G.names[m.id] = m.name; G.ci[m.id] = m.ci;
   for (const [id, n] of m.left) G.left[id] = n;
+  if (G.watch) { G.hands[m.id] = m.hand; renderWatch(); }
   renderHud();
 }
 function onRej(m) {
   if (!G || !G.active) return;
   if (m.i === G.confirmed && G.pending.length) {   // roll back all optimistic plays
     G.pending = []; G.pendingSince = null;
-    G.center = G.serverCenter;
+    G.center = G.serverCenter; G.pile = G.serverPile;
+    if (collecting()) G.stack.length = G.confirmed + 1;
     renderAll();
     setLast(G.serverLast, G.serverSym);
   }
@@ -896,11 +1067,11 @@ function onRej(m) {
 }
 // "X was faster!": a short banner at the top. No penalty and no pause, play simply goes on.
 let bannerTimer = 0;
-function showFaster(by) { showBanner(`${G.names[by] || 'Someone'} was faster!`, by, 1100); }
+function showFaster(by) { Settings.feedback('faster'); showBanner(`${G.names[by] || 'Someone'} was faster!`, by, 1100); }
 function showBanner(text, by, ms) {
   const el = $('banner');
-  el.textContent = text;
-  el.style.setProperty('--c', G.colors[by] || 'var(--accent)');
+  el.textContent = badge(by) + text;
+  el.style.setProperty('--c', tint(by));
   el.hidden = false;
   el.classList.remove('show'); void el.offsetWidth; el.classList.add('show');
   clearTimeout(bannerTimer);
@@ -911,6 +1082,7 @@ function showBanner(text, by, ms) {
 const LATE_WINDOW = 1000;
 let lockRaf = 0;
 function startLockout(kind) {
+  Settings.feedback('miss');
   G.penaltyUntil = performance.now() + G.penaltyMs;
   G.lockKind = kind;
   $('mine').classList.add('penalty');
@@ -943,34 +1115,44 @@ function onEnd(m) {
   if (!G) return;
   G.active = false; G.results = true;
   $('overlay').hidden = true; $('btn-cancel').hidden = true;
-  const won = m.winner === me;
+  const mine = m.ranking.find((r) => r.id === me), collect = m.mode === 'collect';
+  const winTeam = m.teams ? m.teams[0].team : null;                 // (teams come best first)
+  const isWinner = (r) => (winTeam === null ? r.id === m.winner : r.team === winTeam);
+  const won = !!mine && isWinner(mine);
   const medals = ['🥇', '🥈', '🥉'];
   const w = $('winner');
   w.innerHTML = '<div class="trophy">🏆</div><h2></h2><div class="sub"></div>';
-  w.querySelector('h2').textContent = won ? 'You win!' : `${G.names[m.winner] || 'Someone'} wins!`;
-  w.querySelector('.sub').textContent = `Emptied the stack in ${fmtT(m.totalMs)} · ${m.cards}-card deck`;
+  const best = m.ranking[0];
+  w.querySelector('h2').textContent = winTeam !== null ? `${teamName(winTeam)} wins!` : won ? 'You win!' : `${best.name} wins!`;
+  w.querySelector('.sub').textContent = (collect ? `Collected ${winTeam !== null ? m.teams[0].cards : best.played} cards in ` : winTeam !== null ? 'Played all cards in ' : 'Emptied the stack in ') + `${fmtT(m.totalMs)} · ${m.cards}-card deck`;
   const place = m.ranking.findIndex((r) => r.id === me) + 1;
-  const mine = m.ranking.find((r) => r.id === me);
-  $('yourresult').textContent = !mine ? '' : won
+  const vs = m.teams && m.teams.map((t) => `${teamName(t.team)}: ${t.cards} ${collect ? 'collected' : 'left'} (${t.players} player${t.players === 1 ? '' : 's'})`).join(' · ');
+  $('yourresult').textContent = m.teams ? (won ? 'Your team wins! ' : '') + vs : !mine ? '' : won
     ? `${mine.misses ? mine.misses + (mine.misses > 1 ? ' misses' : ' miss') : 'No misses'}, on average ${fmtS(mine.avgMs)} per card.`
+    : collect ? `You finished ${ordinal(place)} with ${mine.played} card${mine.played === 1 ? '' : 's'}.`
     : mine.done ? `You finished ${ordinal(place)}.`
     : `You finished ${ordinal(place)} with ${mine.left} card${mine.left === 1 ? '' : 's'} left.`;
+
+  const names = Object.fromEntries(m.ranking.map((r) => [r.id, r.name]));
+  $('matchline').hidden = !m.match;
+  if (m.match) $('matchline').textContent = (m.match.over ? `🏁 ${winTeam !== null ? teamName(winTeam) : won ? 'You' : best.name} won the match! ` : `First to ${m.match.to} wins: `) + matchText(m.match, m.teams && lobby ? lobby.teams : 0, names);
+  $('btn-again').textContent = m.match && !m.match.over ? 'Next game' : 'Play again';
 
   const table = $('ranking');
   table.replaceChildren();
   const head = document.createElement('tr');
   const showWins = m.games >= 2;                                   // several games in this room: show the win tally
-  for (const h of ['#', 'Player', 'Left', 'Played', 'Avg / card', 'Fastest', 'Misses'].concat(showWins ? ['Wins in room'] : [])) { const th = document.createElement('th'); th.textContent = h; head.appendChild(th); }
+  for (const h of ['#', 'Player'].concat(collect ? ['Cards'] : ['Left', 'Played'], ['Avg / card', 'Fastest', 'Misses'], showWins ? ['Wins in room'] : [])) { const th = document.createElement('th'); th.textContent = h; head.appendChild(th); }
   table.appendChild(head);
   m.ranking.forEach((r, i) => {
     const tr = document.createElement('tr');
-    tr.className = (r.id === m.winner ? 'win ' : '') + (r.id === me ? 'you' : '');
-    const cells = [medals[i] || String(i + 1), null, r.left, r.played, r.avgMs == null ? '–' : fmtS(r.avgMs), r.bestMs == null ? '–' : fmtS(r.bestMs), r.misses].concat(showWins ? [r.wins] : []);
+    tr.className = (isWinner(r) ? 'win ' : '') + (r.id === me ? 'you' : '');
+    const cells = [m.teams ? 'ABCD'[r.team] : medals[i] || String(i + 1), null].concat(collect ? [r.played] : [r.left, r.played], [r.avgMs == null ? '–' : fmtS(r.avgMs), r.bestMs == null ? '–' : fmtS(r.bestMs), r.misses], showWins ? [r.wins] : []);
     cells.forEach((v, k) => {
       const td = document.createElement('td');
       if (k === 1) {
-        const dot = document.createElement('span'); dot.className = 'dot'; dot.style.setProperty('--c', G.colors[r.id] || '#888');
-        td.append(dot, r.name);                      // names are always inserted as text
+        const dot = document.createElement('span'); dot.className = 'dot'; dot.style.setProperty('--c', tint(r.id));
+        td.append(dot, badge(r.id) + r.name);                      // names are always inserted as text
       } else td.textContent = v;
       tr.appendChild(td);
     });

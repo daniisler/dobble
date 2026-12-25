@@ -20,6 +20,9 @@ const SLACK_MS = 150;          // network slack: the client starts its own count
 // how long (seconds) a player may be unreachable before the browser shows "Connection lost" (CONNECTION_TIMEOUT_SECONDS in .env)
 const CONNECTION_TIMEOUT_MS = Math.min(120, Math.max(2, Number(process.env.CONNECTION_TIMEOUT_SECONDS) || 5)) * 1000;
 const COUNTDOWN = 3;
+const MODES = ['classic', 'collect'];   // get rid of your cards first | collect the most cards from the middle
+const TEAMS = [0, 2, 3, 4];             // 0 = everybody for themselves
+const SERIES = [1, 3, 5, 7];            // best of N games; 1 = every game stands alone
 // how long (seconds) a player who lost the connection keeps their seat in the room and can resume it (RECONNECT_GRACE_SECONDS in .env)
 const RECONNECT_GRACE_MS = Math.min(600, Math.max(5, Number(process.env.RECONNECT_GRACE_SECONDS) || 60)) * 1000;
 
@@ -59,6 +62,12 @@ function readBody(req, limit) {
 }
 const bearer = (req) => db.userForToken((req.headers.authorization || '').replace(/^Bearer /, ''));
 
+// the account's sessions have ended: its open connections stay in their rooms, but as guests
+function logOutSockets(userId) {
+  for (const r of rooms.values()) for (const p of r.players) if (p.userId === userId) p.userId = null;
+  for (const ws of wss.clients) if (ws.user && ws.user.id === userId) { ws.user = null; send(ws, { t: 'loggedout' }); }
+}
+
 async function api(req, res, url) {
   try {
     if (req.method === 'POST' && (url === '/api/login' || url === '/api/register')) {
@@ -77,9 +86,17 @@ async function api(req, res, url) {
       const b = JSON.parse((await readBody(req, 2048)).toString() || '{}');
       const urls = db.deleteAccount(user.id, b.password);
       for (const r of rooms.values()) { if (r.ownerUserId === user.id) r.ownerUserId = null; urls.forEach((u) => r.dropImage(u)); }
-      for (const ws of wss.clients) if (ws.user && ws.user.id === user.id) ws.user = null;
+      logOutSockets(user.id);
       return json(res, 200, {});
     }
+    if (url === '/api/change-password' && req.method === 'POST') {
+      if (limited('pw:' + user.id, 5, 600e3)) return json(res, 429, { error: TOO_MANY });
+      const b = JSON.parse((await readBody(req, 2048)).toString() || '{}');
+      db.changePassword(user.id, b.password, b.newPassword);
+      logOutSockets(user.id);
+      return json(res, 200, {});
+    }
+    if (url === '/api/stats' && req.method === 'GET') return json(res, 200, db.playerStats(user.id));
     if (url === '/api/images' && req.method === 'GET') return json(res, 200, { images: db.listImages(user.id) });
     if (url === '/api/images' && req.method === 'POST') {
       if (limited('up:' + user.id, 400, 600e3)) return json(res, 429, { error: TOO_MANY });
@@ -198,12 +215,29 @@ class Room {
     this.penaltyMs = PENALTY_MS;   // lockout after a wrong symbol (creator's choice, 1-5 s)
     this.spare = [];       // cards of the deck nobody was dealt: a late joiner can take a stack from here
     this.ranks = 0;        // how many players must finish before the game ends; 0 = until only one player is left
+    this.mode = 'classic'; // see MODES
+    this.teams = 0;        // number of teams, 0 = none; every player has a team (0, 1, ...) while this is on
+    this.series = 1;       // best of N games
+    this.match = { scores: {}, over: false };   // wins so far in the series: player id (or 't0', 't1' for a team) -> games won
+    this.plays = 0;        // plays of the running game; p.lastNo = number of a player's last one: decides when two come in the same millisecond
+    this.pile = [];        // collect mode: the cards still under the centre card
     this.lastSym = null;   // the symbol of the last card played (still ringed on the centre card)
   }
   get n() { return this.q * this.q + this.q + 1; }
   // the players of the current game (when the creator started without waiting, the others sit this game out)
   get playing() { return this.players.filter((p) => !p.sit); }
-  maxStack(k = this.players.length) { return Math.floor((this.n - 1) / Math.max(1, k)); }   // one card stays in the middle
+  get collect() { return this.mode === 'collect'; }
+  // cards per player the deck can deal: one card stays in the middle (classic), or everybody holds one besides the pile (collect)
+  maxStack(k = this.players.length) { k = Math.max(1, k); return Math.floor((this.n - (this.collect ? k : 1)) / k); }
+  // the number shown next to a player: cards left (classic) or cards collected
+  count(p) { return this.collect ? p.played : p.stack.length - p.played; }
+  counts() { return this.playing.map((p) => [p.id, this.count(p)]); }
+  smallestTeam() {
+    const sizes = Array.from({ length: this.teams }, (_, t) => this.players.filter((p) => p.team === t).length);
+    return Math.max(0, sizes.indexOf(Math.min(...sizes)));
+  }
+  resetMatch() { this.match = { scores: {}, over: false }; }
+  matchMsg() { return this.series > 1 ? { to: (this.series + 1) / 2, ...this.match } : undefined; }
   dropImage(url) {
     let changed = false;
     for (const [slot, u] of Object.entries(this.images)) if (u === url) { delete this.images[slot]; changed = true; }
@@ -225,12 +259,13 @@ class Room {
     return {
       t: 'lobby', code: this.code, state: this.state, creator: this.creator, images: this.images, q: this.q, n: this.n, stack: this.stackSize, maxStack: this.maxStack(),
       canLate: this.canLateJoin(), locked: this.locked, penaltyMs: this.penaltyMs, ranks: this.ranks,
-      games: this.games, players: this.players.map(p => ({ id: p.id, name: p.name, ready: p.ready, away: p.away, sit: p.sit, wins: this.wins[p.id] || 0, bot: p.bot || undefined }))
+      mode: this.mode, teams: this.teams, series: this.series, match: this.matchMsg(), games: this.games, players: this.players.map(p => ({ id: p.id, name: p.name, ready: p.ready, away: p.away, sit: p.sit, watch: p.watch || undefined, team: this.teams ? p.team : undefined, wins: this.wins[p.id] || 0, bot: p.bot || undefined }))
     };
   }
-  broadcastActive(obj) {
-    const s = JSON.stringify(obj);
-    for (const p of this.playing) if (p.ws.readyState === 1) p.ws.send(s);
+  // to the players of the game and those watching it; forWatchers: what only the watchers may know
+  broadcastActive(obj, forWatchers) {
+    const s = JSON.stringify(obj), w = forWatchers ? JSON.stringify({ ...obj, ...forWatchers }) : s;
+    for (const p of this.players) if ((!p.sit || p.watch) && p.ws.readyState === 1) p.ws.send(p.sit ? w : s);
   }
   pushLobby() { this.broadcast(this.lobbyMsg()); }
   // during a game only the players sitting it out look at the lobby: keep their player list up to date
@@ -238,7 +273,7 @@ class Room {
   add(ws, name) {
     const sit = this.state !== 'lobby';
     // somebody joining a countdown or a running game lands in the lobby, and can "join late" if cards are left (see lateJoin)
-    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit, graceTimer: null, name, ready: false, stack: [], played: 0, finishedAt: 0, ci: 0, penaltyUntil: 0, misses: 0, startedAt: 0, lastPlayAt: 0, bestMs: Infinity };
+    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), userId: ws.user ? ws.user.id : null, team: this.smallestTeam(), watch: false, away: false, sit, graceTimer: null, name, ready: false, stack: [], played: 0, finishedAt: 0, ci: 0, penaltyUntil: 0, misses: 0, startedAt: 0, lastPlayAt: 0, bestMs: Infinity };
     this.players.push(p);
     ws.player = p; ws.room = this;
     if (this.creator === null) this.creator = p.id;
@@ -252,7 +287,7 @@ class Room {
     let k = 1;
     while (taken.has(`🤖 Bot ${k}`)) k++;
     const ws = { readyState: 3, bot: true, player: null, room: null };
-    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), away: false, sit: false, graceTimer: null, name: `🤖 Bot ${k}`, ready: true, stack: [], played: 0, finishedAt: 0, ci: 0, penaltyUntil: 0, misses: 0, startedAt: 0, lastPlayAt: 0, bestMs: Infinity, bot: settings, botTimer: null, botState: null };
+    const p = { ws, id: this.nextId++, secret: crypto.randomBytes(12).toString('hex'), userId: null, team: this.smallestTeam(), watch: false, away: false, sit: false, graceTimer: null, name: `🤖 Bot ${k}`, ready: true, stack: [], played: 0, finishedAt: 0, ci: 0, penaltyUntil: 0, misses: 0, startedAt: 0, lastPlayAt: 0, bestMs: Infinity, bot: settings, botTimer: null, botState: null };
     ws.player = p; ws.room = this;
     this.players.push(p);
     return p;
@@ -286,15 +321,11 @@ class Room {
     clearTimeout(p.graceTimer);
     const old = p.ws;
     if (old !== ws) { old.player = null; old.room = null; try { old.terminate(); } catch { } }
-    p.ws = ws; p.away = false;
+    p.ws = ws; p.away = false; p.watch = false;
     ws.player = p; ws.room = this;
     send(ws, { t: 'joined', you: p.id, code: this.code, secret: p.secret, state: this.state, sit: p.sit, resumed: true });
     if (this.state === 'playing' && !p.sit) {
-      send(ws, {
-        t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: p.stack.length, penaltyMs: this.penaltyMs,
-        players: this.playerList(),
-        resume: { played: p.played, places: this.placesList(), left: this.playing.map(q => [q.id, q.stack.length - q.played]), penaltyMs: Math.max(0, p.penaltyUntil - Date.now()) }
-      });
+      send(ws, this.startMsg(p, true));
       this.pushSitting();
     } else this.pushLobby();   // (in a running game the lobby screen must not be pushed over the game)
   }
@@ -343,6 +374,12 @@ class Room {
       this.pushLobby();
       return;
     }
+    if (this.teams && new Set(this.playing.map((p) => p.team)).size < 2) {
+      for (const p of this.players) { p.ready = !!p.bot; p.sit = false; }
+      this.broadcast({ t: 'notice', msg: 'A team game needs players in at least two teams. Click a team name in the player list to switch.' });
+      this.pushLobby();
+      return;
+    }
     this.state = 'countdown';
     this.pushLobby();
     let n = COUNTDOWN;
@@ -361,40 +398,63 @@ class Room {
     clearTimeout(this.timer);
     this.stopBots();
     this.state = 'lobby';
-    this.spare = [];
-    for (const p of this.players) { p.ready = !!p.bot; p.sit = false; }
+    this.spare = []; this.pile = [];
+    for (const p of this.players) { p.ready = !!p.bot; p.sit = p.watch = false; }
     this.broadcast({ t: 'count', n: 0 });
     this.broadcast({ t: 'cancelled', playing: wasPlaying });
     this.pushLobby();
   }
   start() {
     const deck = shuffle(generateDeck(this.q).map(c => shuffle(c.slice())));
-    const per = this.stackSize;
-    this.center = deck.pop();
+    const per = this.collect ? 1 : this.stackSize;          // collect: one card in the hand, the others go on the pile
+    this.pile = this.collect ? deck.splice(0, this.stackSize * this.playing.length) : [];
+    this.center = this.collect ? this.pile.pop() : deck.pop();
+    if (this.match.over) this.resetMatch();                 // the last series was decided: this game opens a new one
     this.startedAt = Date.now();
+    this.plays = 0;
     this.recent = [];
     this.lastSym = null;
-    for (const p of this.players) { p.stack = p.sit ? [] : deck.splice(0, per); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.startedAt = p.lastPlayAt = this.startedAt; p.bestMs = Infinity; }
+    for (const p of this.players) { p.watch = false; p.stack = p.sit ? [] : deck.splice(0, per); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.startedAt = p.lastPlayAt = this.startedAt; p.lastNo = 0; p.bestMs = Infinity; }
     this.state = 'playing';
     this.spare = deck;
     this.playing.forEach((p, i) => { p.ci = i; });
     db.logEvent('game_started');
     // each player is sent their own stack up front so clicks can be shown instantly (client-side prediction)
     for (const p of this.playing) {
-      send(p.ws, {
-        t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: per, penaltyMs: this.penaltyMs,
-        players: this.playerList()
-      });
+      send(p.ws, this.startMsg(p));
     }
     for (const p of this.players) if (p.sit) send(p.ws, this.lobbyMsg());     // players sitting this game out see the lobby with a note
     for (const p of this.playing) if (p.bot) { p.botState = { form: 1, card: null, since: 0, recent: [] }; this.botLook(p, false); }
   }
-  playerList() { return this.playing.map((q) => ({ id: q.id, name: q.name, ci: q.ci })); }
-  placesList() { return this.playing.filter((q) => q.finishedAt).sort((x, y) => x.finishedAt - y.finishedAt).map((q, i) => [q.id, i + 1]); }
+  // the whole game as player p sees it; running: it has already begun (somebody comes back, joins late or watches)
+  startMsg(p, running) {
+    return {
+      t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.sit ? [] : p.stack, total: this.stackSize, penaltyMs: this.penaltyMs,
+      mode: this.mode, teams: this.teams, pile: this.pileCount(), watch: p.sit || undefined, players: this.playerList(),
+      hands: p.sit ? this.playing.map((q) => [q.id, this.hand(q)]) : undefined,
+      resume: running ? { played: p.sit ? 0 : p.played, places: this.placesList(), left: this.counts(), penaltyMs: p.sit ? 0 : Math.max(0, p.penaltyUntil - Date.now()) } : undefined,
+    };
+  }
+  pileCount() { return this.collect ? this.pile.length + (this.center ? 1 : 0) : undefined; }     // cards that can still be collected
+  hand(p) { return p.stack[p.played] || null; }            // the card a player is looking at right now (null: finished)
+  // Somebody sitting out looks at the running game (or stops doing so). Watchers also get the current card of every player, to look
+  // over anybody's shoulder, but not the cards still to come. The players themselves never get each other's cards.
+  watch(p, on) {
+    if (this.state !== 'playing' || !p.sit || p.watch === on) return;
+    p.watch = on;
+    if (on) send(p.ws, this.startMsg(p, true));
+    this.pushSitting();
+  }
+  playerList() { return this.playing.map((q) => ({ id: q.id, name: q.name, ci: q.ci, team: this.teams ? q.team : undefined })); }
+  placesList() { return this.playing.filter((q) => q.finishedAt).sort((x, y) => x.finishedAt - y.finishedAt || x.lastNo - y.lastNo).map((q, i) => [q.id, i + 1]); }
   // a player may join a running game while the deck still holds a full stack nobody was dealt
-  // (during the countdown the cards are not dealt yet: what would be left is the deck minus the middle card and the stacks)
-  spareCount() { return this.state === 'playing' ? this.spare.length : this.state === 'countdown' ? Math.max(0, this.n - 1 - this.playing.length * this.stackSize) : 0; }
-  canLateJoin() { return this.spareCount() >= this.stackSize; }
+  // (during the countdown the cards are not dealt yet: it is enough that the deck can deal one more stack)
+  // (not in team games: one more stack to play would be a burden on the team)
+  canLateJoin() {
+    if (this.teams) return false;
+    if (this.state === 'countdown') return this.maxStack(this.playing.length + 1) >= this.stackSize;
+    return this.state === 'playing' && this.spare.length >= (this.collect ? 1 : this.stackSize);
+  }
   lateJoin(p) {
     if (this.state === 'countdown') {         // still counting down: take a seat, the stacks are dealt at the start
       p.sit = false; p.ready = true;
@@ -402,19 +462,16 @@ class Room {
       return;
     }
     const now = Date.now();
-    p.sit = false; p.ready = false;
-    p.stack = this.spare.splice(0, this.stackSize); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.startedAt = p.lastPlayAt = now; p.bestMs = Infinity;
+    p.sit = p.watch = false; p.ready = false;
+    p.stack = this.spare.splice(0, this.collect ? 1 : this.stackSize); p.played = 0; p.finishedAt = 0; p.penaltyUntil = 0; p.misses = 0; p.startedAt = p.lastPlayAt = now; p.lastNo = 0; p.bestMs = Infinity;
     p.ci = Math.max(-1, ...this.playing.map((q) => (q === p ? -1 : q.ci))) + 1;
-    const left = this.playing.map((q) => [q.id, q.stack.length - q.played]);
-    for (const q of this.playing) if (q !== p) send(q.ws, { t: 'newplayer', id: p.id, name: p.name, ci: p.ci, left });
-    send(p.ws, {
-      t: 'start', you: p.id, n: this.n, creator: this.creator, images: this.images, center: this.center, stack: p.stack, total: p.stack.length, penaltyMs: this.penaltyMs,
-      players: this.playerList(), resume: { played: 0, places: this.placesList(), left, penaltyMs: 0 }
-    });
+    const msg = { t: 'newplayer', id: p.id, name: p.name, ci: p.ci, left: this.counts() };
+    for (const q of this.players) if (q !== p && (!q.sit || q.watch)) send(q.ws, q.sit ? { ...msg, hand: this.hand(p) } : msg);
+    send(p.ws, this.startMsg(p, true));
     this.pushLobby();      // the players sitting this game out see that one more seat is taken
   }
   progressMsg(extra) {
-    return Object.assign({ t: 'prog', creator: this.creator, left: this.playing.map(p => [p.id, p.stack.length - p.played]) }, extra);
+    return Object.assign({ t: 'prog', creator: this.creator, left: this.counts() }, extra);
   }
   // Every click goes through here, and the server alone decides what it was: a correct play, a wrong symbol
   // (3 s lockout, counted as a miss) or "too slow" (right a moment ago, somebody else was faster: no penalty at all, play on).
@@ -426,18 +483,24 @@ class Room {
     if (card.includes(sym) && this.center.includes(sym)) {
       p.played++;
       p.bestMs = Math.min(p.bestMs, now - p.lastPlayAt);
-      p.lastPlayAt = now;
+      p.lastPlayAt = now; p.lastNo = ++this.plays;
       this.recent = this.recent.filter((e) => now - e.at <= LATE_WINDOW_MS);
       this.recent.push({ prev: this.center, at: now, by: p.id });
-      this.center = card;
-      this.lastSym = sym;
-      const done = p.played === p.stack.length;
+      if (this.collect) {                       // the player takes the centre card (it is their own card now), the next one of the pile appears
+        p.stack.push(this.center);
+        this.center = this.pile.pop() || null;
+        this.lastSym = null;
+      } else {
+        this.center = card;
+        this.lastSym = sym;
+      }
+      const done = !this.collect && p.played === p.stack.length;
       if (done) p.finishedAt = now;
       // single broadcast: new centre card + everyone's remaining counts
       this.broadcastActive({
-        t: 'play', by: p.id, i: idx, card, s: sym, place: done ? this.playing.filter(q => q.finishedAt).length : undefined,
-        left: this.playing.map(q => [q.id, q.stack.length - q.played])
-      });
+        t: 'play', by: p.id, i: idx, card: this.center, s: sym, pile: this.pileCount(), place: done ? this.playing.filter(q => q.finishedAt).length : undefined,
+        left: this.counts()
+      }, { hand: this.hand(p) });
       if (this.shouldEnd()) this.end();
       else for (const q of this.playing) if (q.bot) this.botLook(q, q === p);   // a new centre card: every bot looks again
       return;
@@ -482,30 +545,64 @@ class Room {
   stopBots() { for (const p of this.players) if (p.botTimer) { clearTimeout(p.botTimer); p.botTimer = null; } }
   // The game ends when enough players have emptied their stacks: the top `ranks`, or (ranks = 0) all but the last one.
   // Players who leave mid-game stop counting, so the same check runs after a departure.
+  // Collect mode ends with the last card of the pile, a team game when every player of one team has finished.
   shouldEnd() {
+    if (this.collect) return !this.center;
+    if (this.teams) return this.teamRows().some((t) => t.done);
     const finished = this.playing.filter(p => p.finishedAt).length;
     if (!finished) return false;
     if (this.playing.every((p) => p.bot || p.finishedAt)) return true;   // every human has finished: no need to watch the bots race
     const target = this.ranks ? Math.min(this.ranks, Math.max(1, this.playing.length - 1)) : Math.max(1, this.playing.length - 1);
     return finished >= target || finished === this.playing.length;
   }
+  // The teams of the running game, best first. Teams may differ in size, so cards are compared per player.
+  teamRows() {
+    const rows = [...new Set(this.playing.map((p) => p.team))].map((team) => {
+      const ms = this.playing.filter((p) => p.team === team), cards = ms.reduce((n, p) => n + this.count(p), 0);
+      const done = !this.collect && ms.every((p) => p.finishedAt);
+      return { team, players: ms.length, cards, done, at: Math.max(...ms.map((p) => p.lastPlayAt)), no: Math.max(...ms.map((p) => p.lastNo)) };
+    });
+    const each = (t) => t.cards / t.players;
+    return rows.sort(this.collect ? (x, y) => each(y) - each(x) || x.at - y.at || x.no - y.no
+      : (x, y) => y.done - x.done || (x.done ? 0 : each(x) - each(y)) || x.at - y.at || x.no - y.no);
+  }
   end() {
     this.stopBots();
     this.state = 'lobby';
-    this.spare = [];
+    this.spare = []; this.pile = [];
     this.games++;
-    const winner = this.playing.filter(p => p.finishedAt).sort((a, b) => a.finishedAt - b.finishedAt)[0];
-    this.wins[winner.id] = (this.wins[winner.id] || 0) + 1;
-    const total = winner.finishedAt - this.startedAt;      // length of the game (a late joiner's own times count from when they joined)
-    const ranking = this.playing.map(p => ({
-      id: p.id, name: p.name, left: p.stack.length - p.played, played: p.played, misses: p.misses, wins: this.wins[p.id] || 0,
+    const playing = this.playing, teams = this.teams ? this.teamRows() : null;
+    const order = teams && teams.map((t) => t.team);
+    const ranked = playing.slice().sort((a, b) => (order ? order.indexOf(a.team) - order.indexOf(b.team) : 0) || (this.collect ? b.played - a.played
+      : (!!b.finishedAt - !!a.finishedAt) || (a.finishedAt - b.finishedAt) || this.count(a) - this.count(b)) || a.lastPlayAt - b.lastPlayAt || a.lastNo - b.lastNo);
+    const winner = ranked[0];
+    const winners = teams ? ranked.filter((p) => p.team === winner.team) : [winner];
+    for (const p of winners) this.wins[p.id] = (this.wins[p.id] || 0) + 1;
+    if (this.series > 1) {
+      const key = teams ? 't' + winner.team : winner.id;
+      const n = this.match.scores[key] = (this.match.scores[key] || 0) + 1;
+      this.match.over = n >= (this.series + 1) / 2;
+    }
+    const endAt = this.collect ? Math.max(...playing.map((p) => p.lastPlayAt)) : teams ? teams[0].at : winner.finishedAt;
+    const total = endAt - this.startedAt;      // length of the game (a late joiner's own times count from when they joined)
+    const ranking = ranked.map(p => ({
+      id: p.id, name: p.name, team: teams ? p.team : undefined, left: this.collect ? 0 : this.count(p), played: p.played, misses: p.misses, wins: this.wins[p.id] || 0,
       avgMs: p.played ? Math.round((p.lastPlayAt - p.startedAt) / p.played) : null,
       bestMs: p.played ? p.bestMs : null, lastPlayAt: p.lastPlayAt, done: !!p.finishedAt, finishedAt: p.finishedAt,
-    })).sort((a, b) => (!!b.finishedAt - !!a.finishedAt) || (a.finishedAt - b.finishedAt) || a.left - b.left || a.lastPlayAt - b.lastPlayAt);
+    }));
     db.logEvent('game_finished');
-    db.logGame({ cards: this.n, players: this.playing.length, stack: this.stackSize, durationMs: total, misses: this.playing.reduce((n, p) => n + p.misses, 0), customImages: Object.keys(this.images).filter((k) => +k < this.n).length });
-    this.broadcastActive({ t: 'end', winner: winner.id, totalMs: winner.finishedAt - winner.startedAt, cards: this.n, games: this.games, ranking });
-    for (const p of this.players) { p.ready = !!p.bot; p.sit = false; }
+    db.logGame({ cards: this.n, players: playing.length, stack: this.stackSize, durationMs: total, misses: playing.reduce((n, p) => n + p.misses, 0), customImages: Object.keys(this.images).filter((k) => +k < this.n).length });
+    if (playing.length > 1) for (const p of playing) if (p.userId) {         // (a game all alone is not worth remembering)
+      db.logPlayerGame(p.userId, {
+        mode: this.mode, cards: this.n, players: playing.length, people: playing.filter((q) => q !== p && !q.bot && q.userId !== p.userId).length,
+        won: winners.includes(p), played: p.played, misses: p.misses, timeMs: p.lastPlayAt - p.startedAt, bestMs: p.played ? p.bestMs : null,
+      });
+    }
+    this.broadcastActive({
+      t: 'end', winner: winner.id, totalMs: teams || this.collect ? total : endAt - winner.startedAt, cards: this.n, games: this.games, mode: this.mode,
+      teams: teams ? teams.map(({ team, players, cards }) => ({ team, players, cards })) : undefined, match: this.matchMsg(), ranking,
+    });
+    for (const p of this.players) { p.ready = !!p.bot; p.sit = p.watch = false; }
     this.pushLobby();
   }
 }
@@ -543,11 +640,13 @@ function onMessage(ws, m) {
       if (!pl || pl.bot || typeof m.secret !== 'string' || !sameSecret(m.secret, pl.secret)) return send(ws, { t: 'resumefail' });
       ws.user = db.userForToken(m.token);
       r.resume(ws, pl);
+      if (m.token && !ws.user) send(ws, { t: 'loggedout' });          // the session has ended meanwhile
       return r.sendSets(ws);
     }
     case 'create': case 'join': {
       if (room) return;
       ws.user = db.userForToken(m.token);
+      if (m.token && !ws.user) return send(ws, { t: 'loggedout' });     // not silently as a nameless guest
       const name = ws.user ? ws.user.username : (text(m.name).trim().slice(0, 16) || 'Player');
       let r;
       if (m.t === 'create') { r = new Room(makeCode()); rooms.set(r.code, r); }
@@ -564,6 +663,9 @@ function onMessage(ws, m) {
     case 'joinlate':           // somebody sitting out a running game takes one of the stacks that were not dealt
       if (!room || !p.sit || !room.canLateJoin()) return;
       room.lateJoin(p); return;
+    case 'watch':              // somebody sitting out a running game looks at it, or goes back to the lobby
+      if (room) room.watch(p, !!m.v);
+      return;
     case 'ready':
       if (!room || room.state !== 'lobby') return;
       if (m.v && room.stackSize > room.maxStack()) {      // the deck cannot be dealt to everybody in the room
@@ -632,6 +734,27 @@ function onMessage(ws, m) {
       room.ranks = m.n;
       room.unreadyAll('the host changed when the game ends');
       room.pushLobby(); return;
+    case 'setmode': case 'setteams': case 'setseries': {
+      if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
+      const [key, allowed, what] = { setmode: ['mode', MODES, 'the game mode'], setteams: ['teams', TEAMS, 'the teams'], setseries: ['series', SERIES, 'the length of the match'] }[m.t];
+      if (!allowed.includes(m.v) || room[key] === m.v) return;
+      room[key] = m.v;
+      room.resetMatch();
+      if (key === 'teams') room.players.forEach((x, i) => { x.team = m.v ? i % m.v : 0; });
+      if (key === 'mode') room.stackSize = Math.max(1, Math.min(room.stackSize, room.maxStack()));
+      room.unreadyAll(`the host changed ${what}`);
+      room.pushLobby(); return;
+    }
+    case 'setteam': {                             // players choose their own team, the creator can move anybody
+      const target = room && room.state === 'lobby' && room.teams && room.players.find((x) => x.id === m.id);
+      if (!target || (target !== p && room.creator !== p.id) || !Number.isInteger(m.team) || m.team < 0 || m.team >= room.teams || m.team === target.team) return;
+      target.team = m.team;
+      if (target !== p && target.ready && !target.bot) {
+        target.ready = false;
+        send(target.ws, { t: 'notice', msg: 'You are no longer ready: the host moved you to another team. Click Ready again if you are fine with it.' });
+      }
+      room.pushLobby(); return;
+    }
     case 'startnow':
       if (!room || room.state !== 'lobby' || room.creator !== p.id) return;
       room.startNow(); return;

@@ -6,10 +6,11 @@
 <title>{{APP_NAME}}</title>
 <script>try{var t=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');document.documentElement.dataset.theme=t}catch(e){document.documentElement.dataset.theme='dark'}</script>
 <link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <button id="theme" title="Switch light/dark mode" aria-label="Switch light/dark mode"></button>
+<button id="settings" title="Your settings: sound, keyboard, colours" aria-label="Your settings">⚙️</button>
 <div id="app">
 
   <section id="loading" class="screen active">
@@ -23,14 +24,28 @@
     <h1>{{APP_NAME}}</h1>
 
     <div class="panel" id="homepanel">
-      <div id="nickrow"><input id="nick" maxlength="16" placeholder="Nickname" autocomplete="off"></div>
+      <div id="nickrow"><input id="nick" maxlength="16" placeholder="Nickname" autocomplete="off">
+        <button id="btn-login" class="link">log in</button></div>
       <div id="member" hidden>
         <p>Signed in as <b id="whoami"></b><br>
           <button id="btn-logout" class="link">log out</button> ·
+          <button id="btn-stats" class="link">my statistics</button> ·
+          <button id="btn-password" class="link">change password</button> ·
           <button id="btn-delete" class="link">delete account</button></p>
       </div>
+      <form id="pwform" hidden onsubmit="return false">
+        <p class="hint">Changing your password logs you out on every device, this one included.</p>
+        <input id="pw-old" type="password" placeholder="Current password" autocomplete="current-password">
+        <input id="pw-new" type="password" placeholder="New password (6+ characters)" autocomplete="new-password">
+        <input id="pw-again" type="password" placeholder="New password again" autocomplete="new-password">
+        <div class="row">
+          <button id="pw-go">Change password</button>
+          <button id="pw-cancel" type="button" class="secondary">Cancel</button>
+        </div>
+        <p id="pwerr" class="err"></p>
+      </form>
       <form id="delform" hidden onsubmit="return false">
-        <p class="hint">This permanently deletes your account, your uploaded images and your saved picks.</p>
+        <p class="hint">This permanently deletes your account, your uploaded images, your saved picks and your statistics.</p>
         <input id="delpass" type="password" placeholder="Password to confirm" autocomplete="current-password">
         <div class="row">
           <button id="del-go" class="danger">Delete permanently</button>
@@ -48,17 +63,19 @@
     </div>
 
     <form class="panel" id="createdlg" hidden onsubmit="return false">
-      <h3>Create a room</h3>
-      <p class="hint">An account is only needed if you want to use <b>your own images</b> in the room. It keeps your uploaded images and your picks for next time.</p>
+      <h3 id="dlgtitle">Create a room</h3>
+      <p class="hint">An account is only needed if you want to use <b>your own images</b> in the room. It keeps your uploaded images, your picks and your statistics for next time.</p>
       <input id="user" maxlength="16" placeholder="Username" autocomplete="username">
       <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
       <div class="row">
         <button id="dlg-login">Log in &amp; create</button>
         <button id="dlg-register" type="button" class="secondary">Register &amp; create</button>
       </div>
-      <div class="or"><span>or, without custom images</span></div>
-      <input id="guestnick" maxlength="16" placeholder="Nickname" autocomplete="off">
-      <button id="dlg-guest" type="button" class="secondary">Continue as guest</button>
+      <div id="guestpart">
+        <div class="or"><span>or, without custom images</span></div>
+        <input id="guestnick" maxlength="16" placeholder="Nickname" autocomplete="off">
+        <button id="dlg-guest" type="button" class="secondary">Continue as guest</button>
+      </div>
       <button id="dlg-back" type="button" class="link">Back</button>
       <p id="dlgerr" class="err"></p>
     </form>
@@ -72,6 +89,7 @@
     <div id="crowdwarn" class="alert alert-warning" role="alert" hidden></div>
     <h2>Room <span id="roomcode"></span></h2>
     <p class="hint">Share this code with your friends.</p>
+    <p id="rules" class="hint" hidden></p>
     <ul id="playerlist"></ul>
     <div id="deckrow" class="panel">
       <label for="stack" id="stacklabel">Cards per player</label>
@@ -81,6 +99,15 @@
       <select id="deck"></select>
       <p id="decktext" class="hint"></p>
       <details id="advanced"><summary>Advanced settings</summary>
+      <label for="mode" id="modelabel">Game mode</label>
+      <select id="mode"></select>
+      <p id="modetext" class="hint"></p>
+      <label for="teams" id="teamslabel">Teams</label>
+      <select id="teams"></select>
+      <p id="teamstext" class="hint"></p>
+      <label for="series" id="serieslabel">Match length</label>
+      <select id="series"></select>
+      <p id="seriestext" class="hint"></p>
       <label for="ranks" id="rankslabel">Game ends when</label>
       <select id="ranks"></select>
       <p id="rankstext" class="hint"></p>
@@ -97,6 +124,7 @@
       <button id="btn-ready">Ready</button>
       <button id="btn-leave" class="secondary">Leave</button>
     </div>
+    <button id="btn-watch" class="secondary" hidden>👁 Watch the game</button>
     <button id="btn-startnow" class="secondary" hidden></button>
     <button id="btn-lock" class="link" hidden></button>
     <p id="lobbystatus" class="hint"></p>
@@ -143,11 +171,12 @@
         <div id="label-center" class="label">Centre card</div>
         <div id="center" class="card"></div>
       </div>
-      <div class="card-wrap">
-        <div class="label mine-label">Your card: click the match</div>
+      <div class="card-wrap" id="minewrap">
+        <div id="label-mine" class="label mine-label">Your card: click the match</div>
         <div id="mine" class="card"></div>
       </div>
     </div>
+    <div id="watchbar" hidden><label for="watchsel">👁 Watching</label> <select id="watchsel"></select> <button id="btn-unwatch" class="secondary small">Back to lobby</button></div>
     <div id="banner" hidden></div>
     <div id="overlay" hidden><div id="pen-msg"></div><div id="pen-num"></div></div>
     <button id="btn-cancel" class="secondary small" hidden>Cancel game</button>
@@ -156,6 +185,7 @@
   <section id="results" class="screen">
     <div id="winner"></div>
     <p id="yourresult" class="hint"></p>
+    <p id="matchline" hidden></p>
     <div class="tablewrap"><table id="ranking"></table></div>
     <div id="awards"></div>
     <div class="row narrow">
@@ -240,11 +270,29 @@
     </div>
   </div>
 
-  <div id="count" hidden><div id="countnum"></div><button id="btn-cancel-count" class="secondary" hidden>Cancel</button></div>
+  <div id="count" hidden><div id="countnum"></div><p id="countnote"></p><button id="btn-cancel-count" class="secondary" hidden>Cancel</button></div>
 </div>
+
+<dialog id="settingsdlg" aria-labelledby="settingstitle">
+  <h3 id="settingstitle">Your settings</h3>
+  <p class="hint">Only for you, on this device. The rules stay the same.</p>
+  <label><input type="checkbox" id="set-sound"> <span><b>Sound</b><small>Short tones for a match, a miss and "… was faster!"</small></span></label>
+  <label id="row-vibration"><input type="checkbox" id="set-vibration"> <span><b>Vibration</b><small>The same on phones that can vibrate</small></span></label>
+  <label><input type="checkbox" id="set-keys"> <span><b>Keyboard play</b><small>Shows a key on every symbol of your card: press it instead of clicking</small></span></label>
+  <label><input type="checkbox" id="set-marks"> <span><b>Colour-blind mode</b><small>Colours that are easy to tell apart, and a shape for every player</small></span></label>
+  <button type="button" data-close>Done</button>
+</dialog>
+<dialog id="statsdlg" aria-labelledby="statstitle">
+  <h3 id="statstitle">My statistics</h3>
+  <div id="statsgrid"></div>
+  <p id="statsbots" class="hint"></p>
+  <p class="hint">Counts finished games you played while logged in. Games on your own are left out.</p>
+  <button type="button" data-close>Close</button>
+</dialog>
 <script src="cutout.js?v=5"></script>
 <script src="segment.js?v=6"></script>
 <script src="editor.js?v=6"></script>
-<script src="app.js?v=8"></script>
+<script src="settings.js?v=1"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
