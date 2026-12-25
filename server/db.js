@@ -10,9 +10,10 @@ const UPLOADS = path.join(DATA, 'uploads');
 fs.mkdirSync(UPLOADS, { recursive: true });
 
 // The database used to be called "dobble.sqlite": move it (and its journal files) to the new name once, keeping all data.
-for (const ext of ['', '-wal', '-shm']) {
+// The journal goes first: it can hold the latest changes, and once the database itself has its new name nothing is moved any more.
+for (const ext of ['-wal', '-shm', '']) {
   const old = path.join(DATA, 'dobble.sqlite' + ext), now = path.join(DATA, 'matchme.sqlite' + ext);
-  if (fs.existsSync(old) && !fs.existsSync(path.join(DATA, 'matchme.sqlite'))) fs.renameSync(old, now);
+  if (fs.existsSync(path.join(DATA, 'dobble.sqlite')) && fs.existsSync(old) && !fs.existsSync(path.join(DATA, 'matchme.sqlite'))) fs.renameSync(old, now);
 }
 const db = new DatabaseSync(path.join(DATA, 'matchme.sqlite'));
 db.exec(`

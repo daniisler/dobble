@@ -94,7 +94,7 @@ let seat = null, reconnectTimer = 0;
 try { seat = JSON.parse(sessionStorage.getItem('seat') || 'null'); } catch { }
 function setSeat(v) { seat = v; try { v ? sessionStorage.setItem('seat', JSON.stringify(v)) : sessionStorage.removeItem('seat'); } catch { } }
 function backToStart() {
-  hideConn(); send({ t: 'leave' }); setSeat(null);
+  hideConn(); send({ t: 'leave' }); setSeat(null); startQueue = null;
   me = null; lobby = null; G = null; $('count').hidden = true; $('overlay').hidden = true; $('banner').hidden = true;
   show('home');
 }
@@ -111,6 +111,7 @@ function connect() {
   ws.onmessage = (e) => { lastMsgAt = performance.now(); onMsg(JSON.parse(e.data)); if (connShown === 'stall' && !playStuck()) hideConn(); };
   ws.onclose = () => {
     clearTimeout(stuck);
+    if (mine !== ws) return;                               // an old connection that closed late: the new one is already in use
     if (seat && $('loading').classList.contains('active') === false && !$('home').classList.contains('active')) {
       showConn('Connection lost. Trying to reconnect to your room…', 'closed');   // the room, the game and our cards stay as they are
     }
@@ -145,13 +146,17 @@ setInterval(() => {
 }, 1000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastMsgAt = performance.now(); if (G && G.pendingSince) G.pendingSince = performance.now(); } });
 
+// While a game is being set up (onStart waits for its pictures) everything else the server says has to wait for its turn:
+// a play, a cancel or the end of the game would otherwise get lost.
+let startQueue = null;
 function onMsg(m) {
+  if (startQueue) { if (m.t !== 'pong') startQueue.push(m); return; }
   switch (m.t) {
     case 'joined':
       me = m.you; mySets = null; setSeat({ code: m.code, id: m.you, secret: m.secret });
       if (m.resumed) {
         hideConn();
-        if (m.state !== 'playing') { G = null; $('overlay').hidden = true; $('banner').hidden = true; }   // the game ended or was cancelled meanwhile
+        if (m.state !== 'playing' || m.sit) { G = null; $('overlay').hidden = true; $('banner').hidden = true; }   // our game ended or was cancelled meanwhile (another one may be running)
       }
       break;
     case 'resumefail':
@@ -701,9 +706,12 @@ function drawCard(el, card, interactive) {
 // ------------------------------------------------------------ game
 const COLORS = ['#ff4d4d', '#4da3ff', '#3ddc84', '#ffc833', '#c77dff', '#ff8a3d', '#2ee6d6', '#ff6fb5'];
 async function onStart(m) {
+  const queue = startQueue = [];
   const urls = [];
   for (let i = 0; i < m.n; i++) urls.push(m.images[i] || defaultUrl(i));
   await Promise.all(urls.map(preload));
+  if (startQueue !== queue) return;                // we left the room while the pictures were loading
+  startQueue = null;
   layouts.clear();
   G = {
     active: true, colors: {}, last: null, serverLast: null, serverSym: null, creator: m.creator, urls, stack: m.stack, total: m.total,
@@ -717,7 +725,7 @@ async function onStart(m) {
     if (m.resume.penaltyMs > 0) G.penaltyUntil = performance.now() + m.resume.penaltyMs;
   }
   me = m.you;
-  $('count').hidden = true; $('overlay').hidden = true; $('banner').hidden = true;
+  $('count').hidden = true; $('overlay').hidden = true; $('banner').hidden = true; $('mine').classList.remove('penalty');
   layoutCard(m.center); m.stack.slice(0, 3).forEach(layoutCard);
   show('game');
   fitCards();
@@ -725,6 +733,7 @@ async function onStart(m) {
   setLast(null);
   updateCancelBtn();
   precomputeLayouts(m.stack.slice(3));
+  queue.forEach(onMsg);                            // what happened while the pictures were loading
 }
 const myIndex = () => G.confirmed + G.pending.length;
 
@@ -843,8 +852,14 @@ function onPlay(m) {
   }
   if (m.by === me) {
     G.confirmed++;
-    G.pending.shift();
+    const shown = G.pending.shift() !== undefined;
     G.pendingSince = G.pending.length ? performance.now() : null;
+    if (!shown) {                          // it had been rolled back (an earlier click on the same card was rejected): show it after all
+      G.center = m.card;
+      drawCard($('center'), G.center, false);
+      renderMine();
+      setLast(me, m.s);
+    }
   } else if (!G.pending.length) {
     G.center = m.card;
     drawCard($('center'), G.center, false);
@@ -903,7 +918,7 @@ function startLockout(kind) {
   ov.hidden = false;
   cancelAnimationFrame(lockRaf);
   const tick = () => {
-    if (!G) { ov.hidden = true; return; }
+    if (!G) { ov.hidden = true; $('mine').classList.remove('penalty'); return; }
     const left = G.penaltyUntil - performance.now();
     if (left <= 0) { ov.hidden = true; $('mine').classList.remove('penalty'); return; }
     $('pen-msg').textContent = G.penaltyMs - left < 2000 ? 'Wrong symbol!' : '';
@@ -925,6 +940,7 @@ function ordinal(n) {
   return n + (['th', 'st', 'nd', 'rd'][(v - 20) % 10] || ['th', 'st', 'nd', 'rd'][v] || 'th');
 }
 function onEnd(m) {
+  if (!G) return;
   G.active = false; G.results = true;
   $('overlay').hidden = true; $('btn-cancel').hidden = true;
   const won = m.winner === me;
@@ -997,7 +1013,7 @@ let booted = false;
     Promise.all([whenConnected(), ...[...Array(BASE).keys()].map((i) => preload(defaultUrl(i)).then(bump))]),
     sleep(MAX_BOOT_MS),
   ]);
-  if (token) { try { username = (await api('GET', '/api/me')).username; await loadLibrary(); } catch { token = null; localStorage.removeItem('token'); } }
+  if (token) { try { username = (await api('GET', '/api/me')).username; await loadLibrary(); } catch (e) { token = null; if (e.status === 401) localStorage.removeItem('token'); } }   // (a hiccup of the server or the network is no reason to forget the login)
   renderAuth();
   booted = true;
   try { sessionStorage.removeItem('autoReload'); } catch { }

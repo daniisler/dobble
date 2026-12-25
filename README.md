@@ -74,7 +74,7 @@ the container).
 | `ADMIN_PASSWORD`             | *(empty)*                     | Password for the admin overview. If user **or** password is empty, `/admin` does not exist (404).                                                                                |
 | `CONNECTION_TIMEOUT_SECONDS` | `5`                           | How long a player's connection may be silent before the browser shows "Connection lost". Range 2 to 120. See [Connection handling](#connection-handling).                        |
 | `RECONNECT_GRACE_SECONDS`    | `60`                          | How long a player who lost the connection keeps their seat in the room and can resume it. Range 5 to 600. See [Connection handling](#connection-handling).                       |
-| `TRUST_PROXY`                | *(unset)*                     | Set to `1` behind a reverse proxy so the rate limiter uses the client address from `X-Forwarded-For`. Leave unset when the app is exposed directly (the header could be forged). |
+| `TRUST_PROXY`                | *(unset)*                     | Set to `1` behind a reverse proxy so the rate limiter uses the client address from `X-Forwarded-For` (its last entry, the one your proxy added). Leave unset when the app is exposed directly (the header could be forged). |
 | `DATA_DIR`                   | `./data` (Docker: `/data`)    | Folder for the SQLite database (`matchme.sqlite`) and the uploaded images.                                                                                                       |
 
 ## Deploying with Docker and nginx

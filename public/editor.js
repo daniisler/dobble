@@ -13,6 +13,7 @@ const ImageEditor = (() => {
   const EDIT_SIDE = 800;        // pictures are edited at (at most) this size
   const OUT = 512;              // the result is a OUT x OUT picture with a round crop; the server shrinks it further
   const HISTORY = 10;
+  let versions = 0;             // every state of every picture gets its own number: the segmenter remembers its analysis by it
 
   let busy = false;
   function open(file, info = {}) {
@@ -25,7 +26,7 @@ const ImageEditor = (() => {
       try { bmp = await createImageBitmap(file); } catch { busy = false; return resolve({ action: 'upload', file }); }   // unreadable: let the upload report it
 
       // ---------------------------------------------------------------- state
-      let tool = 'crop', version = 0, edited = false, below = null, place = null, crop = null, autoCache = null;
+      let tool = 'crop', version = ++versions, edited = false, below = null, place = null, crop = null, autoCache = null;
       let selMask = null, rings = [], selNodes = new Set(), addMode = 'add', multi = false, last = null;
       let modelState = 'idle', modelMissing = false, modelPromise = null, embeddedVersion = -1, embTimer = 0, clickQueue = Promise.resolve();
       let view = { w: 0, h: 0, f: 1 };                 // the shown canvas: css size and css pixels per canvas pixel
@@ -50,7 +51,7 @@ const ImageEditor = (() => {
         selMask = sn.mask; rings = sn.rings; selNodes.clear(); last = null; err(''); updateUI(); redraw();
       }
       function touched() {                               // the pixels changed
-        version++; autoCache = null; resetSelection();
+        version = ++versions; autoCache = null; resetSelection();
         if (tool === 'cut') { clearTimeout(embTimer); embTimer = setTimeout(ensureEmbedding, 300); }
       }
       setCanvasFrom(bmp, bmp.width, bmp.height); bmp.close();
@@ -403,6 +404,7 @@ const ImageEditor = (() => {
         if (tool === 'erase') { ctx.globalCompositeOperation = 'destination-out'; ctx.strokeStyle = '#000'; } else ctx.strokeStyle = $('draw-color').value;
         ctx.beginPath(); ctx.moveTo(stroke[0], stroke[1]); ctx.lineTo(p[0] + 0.01, p[1]); ctx.stroke(); ctx.restore();
         stroke = p;
+        version = ++versions;                            // the automatic crop and the model must look again
       }
 
       // ---------------------------------------------------------------- pointer handling (mouse, pen and touch)
@@ -495,7 +497,6 @@ const ImageEditor = (() => {
         if (ptrs.size < 2) pinch = null;
         if (ptrs.size === 1 && (tool === 'crop' || tool === 'place')) pan = [...ptrs.values()][0];
         if (ptrs.size) return;
-        if (stroke) autoCache = null;                                                     // drawn or erased: the automatic crop must look again
         pan = null; stroke = null; vpan = null;
         if (tap && tap.id === e.pointerId) { const t = tap; tap = null; selectAt(t.x, t.y, t.op); }
         if (drag) {
@@ -587,8 +588,11 @@ const ImageEditor = (() => {
         return new Promise((r) => out.toBlob((b) => r(new File([b], name.replace(/\.[^.]+$/, '') + '.png', { type: 'image/png' })), 'image/png'));
       }
 
+      let finished = false;
       function finish(r) {
-        jobGen++; setBusy(null);
+        if (finished) return;                              // (a double click on Upload must not close the next picture's editor)
+        finished = true;
+        jobGen++; setBusy(null); clearTimeout(embTimer);
         document.removeEventListener('keydown', onKey); document.removeEventListener('keyup', onKeyUp); window.removeEventListener('resize', layout);
         document.body.style.overflow = prevOverflow;
         root.hidden = true; busy = false;

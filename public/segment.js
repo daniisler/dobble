@@ -68,6 +68,7 @@ const Segmenter = (() => {
       const inputs = await processor(mine.image);
       mine.emb = await model.get_image_embeddings(inputs);
     })();
+    mine.promise.catch(() => { if (prepared === mine) prepared = { id: null, promise: null, image: null, emb: null }; });   // failed: the next click tries again
     return mine.promise;
   }
 
